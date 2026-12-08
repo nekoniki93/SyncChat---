@@ -1,0 +1,3887 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SyncChat - リアルタイムチャットシステム</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Meiryo', 'sans-serif'],
+                    }
+                }
+            }
+        };
+    </script>
+    <!-- Google Fonts: Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <!-- PeerJS (別端末間P2Pリアルタイム同期用) -->
+    <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+    <!-- QRious (合言葉ルーム招待QRコード生成用) -->
+    <script src="https://cdn.jsdelivr.net/npm/qrious@4.0.2/dist/qrious.min.js"></script>
+    <!-- Font Awesome -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <style>
+        body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+        /* カスタムスクロールバー */
+        ::-webkit-scrollbar {
+            width: 6px;
+            height: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: rgba(148, 163, 184, 0.45);
+            border-radius: 9999px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: rgba(100, 116, 139, 0.7);
+        }
+        @keyframes fadeSlideUp {
+            from {
+                opacity: 0;
+                transform: translateY(8px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+        .message-enter {
+            animation: fadeSlideUp 0.18s ease-out forwards;
+        }
+        @keyframes typingBounce {
+            0%, 80%, 100% { transform: scale(0.6); opacity: 0.4; }
+            40% { transform: scale(1); opacity: 1; }
+        }
+        .typing-dot {
+            animation: typingBounce 1.2s infinite ease-in-out both;
+        }
+        .typing-dot:nth-child(1) { animation-delay: -0.24s; }
+        .typing-dot:nth-child(2) { animation-delay: -0.12s; }
+        .typing-dot:nth-child(3) { animation-delay: 0s; }
+        @keyframes targetFlash {
+            0% { background-color: rgba(99, 102, 241, 0.28); }
+            100% { background-color: transparent; }
+        }
+        .highlight-flash {
+            animation: targetFlash 1.5s ease-out;
+            border-radius: 1rem;
+        }
+    </style>
+</head>
+<body class="bg-slate-100 dark:bg-slate-950 text-slate-800 dark:text-slate-100 h-[100dvh] w-full overflow-hidden flex selection:bg-indigo-500 selection:text-white transition-colors duration-200">
+
+    <!-- モバイル用サイドバー背景オーバーレイ -->
+    <div id="sidebar-backdrop" class="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-30 hidden lg:hidden transition-opacity"></div>
+
+    <!-- 左サイドバー（ルーム＆メンバー一覧） -->
+    <aside id="sidebar" class="fixed lg:static inset-y-0 left-0 z-40 w-72 bg-slate-900 text-slate-100 flex flex-col transform -translate-x-full lg:translate-x-0 transition-transform duration-200 ease-in-out shadow-2xl lg:shadow-none shrink-0">
+        <!-- アプリヘッダー -->
+        <div class="p-4 border-b border-slate-800 flex items-center justify-between">
+            <div class="flex items-center gap-2.5">
+                <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center shadow-lg shadow-indigo-500/30">
+                    <i class="fa-solid fa-comments text-white text-base"></i>
+                </div>
+                <div>
+                    <h1 class="font-bold text-base tracking-tight text-white leading-tight">SyncChat</h1>
+                    <div class="flex items-center gap-1.5 text-[11px] text-slate-400">
+                        <span id="status-dot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+                        <span id="status-text">接続中...</span>
+                    </div>
+                </div>
+            </div>
+            <button id="close-sidebar-btn" class="lg:hidden p-2 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800">
+                <i class="fa-solid fa-xmark text-lg"></i>
+            </button>
+        </div>
+
+        <!-- ルーム・メンバーリスト -->
+        <div class="flex-1 overflow-y-auto p-3 space-y-5">
+            <!-- 公開チャンネル -->
+            <div>
+                <div class="px-2 mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+                    <span>公開チャンネル</span>
+                    <i class="fa-solid fa-hashtag text-slate-500"></i>
+                </div>
+                <div id="room-list" class="space-y-1">
+                    <!-- JSで動的に描画 -->
+                </div>
+            </div>
+
+            <!-- プライベート合言葉ルーム -->
+            <div>
+                <div class="px-2 mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+                    <span>合言葉ルーム</span>
+                    <i class="fa-solid fa-lock text-slate-500"></i>
+                </div>
+                <form id="secret-room-form" class="space-y-2">
+                    <div class="relative">
+                        <input
+                            type="text"
+                            id="secret-room-input"
+                            placeholder="合言葉を入力..."
+                            maxlength="30"
+                            class="w-full bg-slate-800/90 border border-slate-700 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-400 outline-none transition"
+                        >
+                    </div>
+                    <button
+                        type="submit"
+                        class="w-full bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 text-white text-xs font-medium py-2 px-3 rounded-xl transition flex items-center justify-center gap-1.5 shadow-sm"
+                    >
+                        <i class="fa-solid fa-door-open"></i>
+                        <span>部屋に入る</span>
+                    </button>
+                </form>
+                <button
+                    type="button"
+                    id="sidebar-invite-qr-btn"
+                    class="hidden w-full mt-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-indigo-300 text-xs font-medium py-2 px-3 rounded-xl transition flex items-center justify-center gap-1.5"
+                >
+                    <i class="fa-solid fa-qrcode"></i>
+                    <span>この合言葉のQR・招待</span>
+                </button>
+                <p class="text-[11px] text-slate-400 mt-1.5 px-1 leading-relaxed">
+                    同じ合言葉を入れた人同士（スマホ・PC間も可）で自動接続されます。
+                </p>
+            </div>
+
+            <!-- オンラインメンバー一覧 -->
+            <div>
+                <div class="px-2 mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+                    <span>オンラインメンバー</span>
+                    <span id="online-count-badge" class="bg-emerald-500/20 text-emerald-300 px-1.5 py-0.5 rounded-full text-[10px] font-bold">1人</span>
+                </div>
+                <div id="online-members-list" class="space-y-1 max-h-40 overflow-y-auto pr-1">
+                    <!-- JSで動的に描画 -->
+                </div>
+            </div>
+
+            <!-- 会話ログの保存・復元 -->
+            <div class="pt-3 border-t border-slate-800/80">
+                <div class="px-2 mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+                    <span>会話ログ管理</span>
+                    <i class="fa-solid fa-box-archive text-slate-500"></i>
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                    <button
+                        type="button"
+                        id="export-log-btn"
+                        class="bg-slate-800 hover:bg-slate-700 active:bg-slate-600 border border-slate-700 text-slate-200 text-xs font-medium py-2 px-2.5 rounded-xl transition flex items-center justify-center gap-1.5"
+                    >
+                        <i class="fa-solid fa-download text-indigo-400"></i>
+                        <span>ログ保存</span>
+                    </button>
+                    <button
+                        type="button"
+                        id="import-log-btn"
+                        class="bg-slate-800 hover:bg-slate-700 active:bg-slate-600 border border-slate-700 text-slate-200 text-xs font-medium py-2 px-2.5 rounded-xl transition flex items-center justify-center gap-1.5"
+                    >
+                        <i class="fa-solid fa-upload text-emerald-400"></i>
+                        <span>ログ復元</span>
+                    </button>
+                    <input type="file" id="import-log-input" accept=".json,application/json" class="hidden">
+                </div>
+                <p class="text-[11px] text-slate-400 mt-1.5 px-1 leading-relaxed">
+                    誰か1人がログを復元すると、同じ部屋に接続中の別端末にも自動で復元されます。
+                </p>
+            </div>
+        </div>
+
+        <!-- ユーザープロフィール -->
+        <div class="p-3 bg-slate-950/60 border-t border-slate-800 flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5 min-w-0">
+                <div id="user-avatar" class="w-9 h-9 rounded-full flex items-center justify-center text-white font-bold text-sm shrink-0 shadow-inner bg-indigo-600">
+                    ゲ
+                </div>
+                <div class="min-w-0">
+                    <div id="user-name-display" class="text-sm font-semibold text-white truncate">ゲスト</div>
+                    <div id="user-status-display" class="hidden text-[11px] text-emerald-400 font-medium truncate"></div>
+                    <div id="user-id-display" class="text-[10px] text-slate-400 font-mono truncate">ID: ---</div>
+                </div>
+            </div>
+            <button
+                id="open-profile-btn"
+                title="プロフィール・ステータス設定"
+                class="p-2.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl transition shrink-0"
+            >
+                <i class="fa-solid fa-pen text-xs"></i>
+            </button>
+        </div>
+    </aside>
+
+    <!-- メインチャットエリア -->
+    <main id="chat-drop-zone" class="flex-1 flex flex-col min-w-0 bg-white dark:bg-slate-900 relative transition-colors duration-200">
+        <!-- ドラッグ＆ドロップファイルオーバーレイ -->
+        <div id="drag-overlay" class="hidden absolute inset-2 z-30 bg-indigo-600/10 backdrop-blur-xs border-2 border-dashed border-indigo-500 rounded-2xl flex flex-col items-center justify-center pointer-events-none">
+            <div class="bg-white dark:bg-slate-800 px-6 py-4 rounded-2xl shadow-xl flex flex-col items-center gap-2 text-center">
+                <i class="fa-solid fa-cloud-arrow-up text-3xl text-indigo-600 dark:text-indigo-400"></i>
+                <p class="font-bold text-slate-800 dark:text-white text-sm">ここにドロップしてファイルを添付</p>
+                <p class="text-xs text-slate-500 dark:text-slate-400">最大100MBまで送信できます</p>
+            </div>
+        </div>
+
+        <!-- トップバー -->
+        <header class="h-14 border-b border-slate-200/80 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs px-3 sm:px-6 flex items-center justify-between gap-2 shrink-0 z-10">
+            <div class="flex items-center gap-2.5 min-w-0">
+                <button id="open-sidebar-btn" class="lg:hidden p-2 -ml-1 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl">
+                    <i class="fa-solid fa-bars text-lg"></i>
+                </button>
+                <div class="min-w-0">
+                    <div class="flex items-center gap-2">
+                        <span class="text-indigo-600 dark:text-indigo-400 font-bold">#</span>
+                        <h2 id="current-room-title" class="font-bold text-slate-900 dark:text-white text-base truncate">雑談ロビー</h2>
+                        <button
+                            type="button"
+                            id="header-invite-qr-btn"
+                            title="合言葉の招待QRコードを表示"
+                            class="hidden px-2 py-0.5 bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-lg text-[11px] font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-900 transition items-center gap-1 shrink-0"
+                        >
+                            <i class="fa-solid fa-qrcode"></i>
+                            <span class="hidden sm:inline">招待QR</span>
+                        </button>
+                    </div>
+                    <p id="current-room-desc" class="text-xs text-slate-500 dark:text-slate-400 truncate">誰でも気軽に話せるメインロビーです</p>
+                </div>
+            </div>
+
+            <!-- 右側ツールボタン群（検索・通知音・ダークモード・全消去） -->
+            <div class="flex items-center gap-1 sm:gap-1.5 shrink-0">
+                <button
+                    type="button"
+                    id="toggle-search-btn"
+                    title="メッセージを検索"
+                    class="p-2 text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition"
+                >
+                    <i class="fa-solid fa-magnifying-glass text-sm"></i>
+                </button>
+                <button
+                    type="button"
+                    id="toggle-sound-btn"
+                    title="新着通知音 ON/OFF"
+                    class="p-2 text-indigo-600 dark:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition"
+                >
+                    <i id="sound-icon" class="fa-solid fa-volume-high text-sm"></i>
+                </button>
+                <button
+                    type="button"
+                    id="toggle-theme-btn"
+                    title="ダークモード切替"
+                    class="p-2 text-slate-500 dark:text-amber-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition"
+                >
+                    <i id="theme-icon" class="fa-solid fa-moon text-sm"></i>
+                </button>
+                <button
+                    id="clear-room-btn"
+                    title="表示中の履歴をクリア"
+                    class="hidden sm:inline-flex text-xs text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 px-2.5 py-1.5 rounded-xl hover:bg-rose-50 dark:hover:bg-rose-950/50 transition items-center gap-1.5"
+                >
+                    <i class="fa-regular fa-trash-can"></i>
+                    <span>画面クリア</span>
+                </button>
+            </div>
+        </header>
+
+        <!-- メッセージ検索バー（開閉式） -->
+        <div id="search-bar" class="hidden bg-slate-50 dark:bg-slate-800/95 border-b border-slate-200 dark:border-slate-700 px-4 py-2 flex items-center gap-2 shrink-0">
+            <i class="fa-solid fa-magnifying-glass text-slate-400 text-xs"></i>
+            <input
+                type="text"
+                id="search-input"
+                placeholder="この部屋のメッセージ・送信者・ファイル名を検索..."
+                class="flex-1 bg-transparent text-xs text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none"
+            >
+            <span id="search-result-count" class="text-[11px] text-slate-500 dark:text-slate-400 shrink-0"></span>
+            <button type="button" id="close-search-btn" class="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg">
+                <i class="fa-solid fa-xmark text-xs"></i>
+            </button>
+        </div>
+
+        <!-- ピン留めメッセージバナー -->
+        <div id="pinned-banner" class="hidden bg-amber-50/95 dark:bg-amber-950/40 border-b border-amber-200/80 dark:border-amber-800/60 px-4 py-2 flex items-center justify-between gap-2 shrink-0">
+            <button type="button" id="pinned-jump-btn" class="flex items-center gap-2 min-w-0 text-left flex-1 group">
+                <i class="fa-solid fa-thumbtack text-amber-500 text-xs shrink-0 rotate-45"></i>
+                <div class="min-w-0">
+                    <span class="text-[10px] font-bold text-amber-700 dark:text-amber-300 uppercase tracking-wider mr-1.5">ピン留め</span>
+                    <span id="pinned-text" class="text-xs text-slate-700 dark:text-slate-200 truncate group-hover:underline"></span>
+                </div>
+            </button>
+            <button type="button" id="unpin-banner-btn" title="ピン留め解除" class="p-1 text-slate-400 hover:text-rose-500 rounded-lg shrink-0">
+                <i class="fa-solid fa-xmark text-xs"></i>
+            </button>
+        </div>
+
+        <!-- メッセージタイムライン -->
+        <div id="messages-container" class="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4 bg-slate-50/60 dark:bg-slate-900">
+            <!-- JSでメッセージを描画 -->
+        </div>
+
+        <!-- 最新メッセージへスクロールするフローティングボタン -->
+        <button
+            id="scroll-bottom-btn"
+            class="hidden absolute bottom-24 right-6 z-20 bg-indigo-600 hover:bg-indigo-500 text-white w-10 h-10 rounded-full shadow-lg flex items-center justify-center transition transform hover:scale-105"
+            title="最新のメッセージへ"
+        >
+            <i class="fa-solid fa-arrow-down text-sm"></i>
+        </button>
+
+        <!-- @メンション候補ポップアップ -->
+        <div id="mention-popup" class="hidden bg-white dark:bg-slate-800 border-t border-x border-slate-200 dark:border-slate-700 mx-3 sm:mx-auto max-w-4xl w-auto sm:w-full rounded-t-2xl shadow-lg overflow-hidden z-20">
+            <div class="px-3 py-1.5 text-[10px] font-semibold text-slate-400 border-b border-slate-100 dark:border-slate-700/80">
+                メンションする相手を選択
+            </div>
+            <div id="mention-list" class="max-h-36 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-700/60"></div>
+        </div>
+
+        <!-- リプライ（返信引用）プレビューバー -->
+        <div id="reply-preview-bar" class="hidden bg-indigo-50/90 dark:bg-indigo-950/60 border-t border-indigo-200/80 dark:border-indigo-800/80 px-4 py-2 flex items-center justify-between gap-3 shrink-0">
+            <div class="flex items-center gap-2 min-w-0 border-l-2 border-indigo-500 pl-2.5">
+                <i class="fa-solid fa-reply text-indigo-500 text-xs shrink-0"></i>
+                <div class="min-w-0">
+                    <div id="reply-preview-sender" class="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 truncate"></div>
+                    <div id="reply-preview-text" class="text-xs text-slate-600 dark:text-slate-300 truncate"></div>
+                </div>
+            </div>
+            <button type="button" id="cancel-reply-btn" class="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg shrink-0">
+                <i class="fa-solid fa-xmark text-xs"></i>
+            </button>
+        </div>
+
+        <!-- 添付ファイルプレビューバー -->
+        <div id="file-preview-bar" class="hidden bg-indigo-50/80 dark:bg-indigo-950/40 border-t border-indigo-100 dark:border-indigo-900/70 px-4 py-2.5 flex items-center justify-between gap-3 shrink-0">
+            <div class="flex items-center gap-2.5 min-w-0">
+                <div id="file-preview-icon" class="w-9 h-9 rounded-xl bg-indigo-100 dark:bg-indigo-900 text-indigo-600 dark:text-indigo-300 flex items-center justify-center shrink-0">
+                    <i class="fa-solid fa-file"></i>
+                </div>
+                <div class="min-w-0">
+                    <p id="file-preview-name" class="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">filename.png</p>
+                    <p id="file-preview-size" class="text-[11px] text-slate-500 dark:text-slate-400">1.2 MB</p>
+                </div>
+            </div>
+            <button id="remove-file-btn" type="button" class="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-white dark:hover:bg-slate-800 transition" title="添付を取り消す">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+
+        <!-- リアルタイム「入力中...」インジケーターバー -->
+        <div id="typing-indicator-bar" class="hidden bg-slate-50/90 dark:bg-slate-900/95 border-t border-slate-100 dark:border-slate-800 px-4 sm:px-6 py-1.5 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 shrink-0">
+            <span class="inline-flex items-center gap-0.5 text-indigo-500">
+                <span class="w-1.5 h-1.5 rounded-full bg-indigo-500 typing-dot"></span>
+                <span class="w-1.5 h-1.5 rounded-full bg-indigo-500 typing-dot"></span>
+                <span class="w-1.5 h-1.5 rounded-full bg-indigo-500 typing-dot"></span>
+            </span>
+            <span id="typing-indicator-text" class="truncate font-medium"></span>
+        </div>
+
+        <!-- メッセージ入力フォーム -->
+        <footer class="bg-white dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800 p-3 sm:p-4 shrink-0 transition-colors">
+            <form id="chat-form" class="max-w-4xl mx-auto flex items-end gap-1 sm:gap-2">
+                <input type="file" id="file-input" class="hidden">
+                <button
+                    type="button"
+                    id="attach-file-btn"
+                    title="ファイルを添付（最大100MB）"
+                    class="p-2 sm:p-2.5 text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-slate-800 rounded-2xl transition shrink-0"
+                >
+                    <i class="fa-solid fa-paperclip text-base sm:text-lg"></i>
+                </button>
+                <button
+                    type="button"
+                    id="open-draw-btn"
+                    title="お絵描きメモを送信"
+                    class="p-2 sm:p-2.5 text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-slate-800 rounded-2xl transition shrink-0"
+                >
+                    <i class="fa-solid fa-palette text-base sm:text-lg"></i>
+                </button>
+                <button
+                    type="button"
+                    id="open-voice-btn"
+                    title="ボイスメッセージを録音"
+                    class="p-2 sm:p-2.5 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-slate-800 rounded-2xl transition shrink-0"
+                >
+                    <i class="fa-solid fa-microphone text-base sm:text-lg"></i>
+                </button>
+                <button
+                    type="button"
+                    id="open-poll-btn"
+                    title="投票（アンケート）を作成"
+                    class="p-2 sm:p-2.5 text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-slate-800 rounded-2xl transition shrink-0"
+                >
+                    <i class="fa-solid fa-square-poll-horizontal text-base sm:text-lg"></i>
+                </button>
+
+                <div class="flex-1 bg-slate-100 dark:bg-slate-800/90 focus-within:bg-white dark:focus-within:bg-slate-800 border border-slate-200 dark:border-slate-700 focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20 rounded-2xl px-3.5 py-2 transition">
+                    <textarea
+                        id="message-input"
+                        rows="1"
+                        maxlength="500"
+                        placeholder="メッセージを入力...（@でメンション / URL自動リンク）"
+                        class="w-full bg-transparent text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 resize-none outline-none max-h-32 leading-relaxed"
+                    ></textarea>
+                </div>
+
+                <button
+                    type="submit"
+                    id="send-btn"
+                    class="p-3 px-4 bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 text-white font-semibold rounded-2xl transition shadow-sm shadow-indigo-600/20 flex items-center gap-1.5 shrink-0"
+                >
+                    <span class="hidden sm:inline text-sm">送信</span>
+                    <i class="fa-solid fa-paper-plane text-sm"></i>
+                </button>
+            </form>
+        </footer>
+    </main>
+
+    <!-- プロフィール設定モーダル -->
+    <div id="profile-modal" class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs hidden items-center justify-center p-4">
+        <div class="bg-white dark:bg-slate-900 rounded-2xl max-w-sm w-full p-6 shadow-2xl border border-slate-100 dark:border-slate-800 space-y-5">
+            <div class="flex items-center justify-between">
+                <h3 class="font-bold text-lg text-slate-900 dark:text-white">プロフィール設定</h3>
+                <button id="close-profile-btn" class="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+
+            <form id="profile-form" class="space-y-4">
+                <div>
+                    <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">ニックネーム</label>
+                    <input
+                        type="text"
+                        id="profile-name-input"
+                        maxlength="20"
+                        required
+                        placeholder="表示名を入力"
+                        class="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-white outline-none"
+                    >
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">ひとことステータス</label>
+                    <input
+                        type="text"
+                        id="profile-status-input"
+                        maxlength="16"
+                        placeholder="例: 勉強中📚、ゲーム募集中🎮"
+                        class="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 rounded-xl px-3.5 py-2 text-xs text-slate-900 dark:text-white outline-none mb-2"
+                    >
+                    <div id="status-preset-grid" class="flex flex-wrap gap-1.5">
+                        <!-- JSでステータスプリセット描画 -->
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-2">アイコンカラー</label>
+                    <div id="color-picker-grid" class="grid grid-cols-6 gap-2.5">
+                        <!-- JSでカラーボタン描画 -->
+                    </div>
+                </div>
+                <p class="text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 rounded-xl px-3 py-2 leading-relaxed">
+                    <i class="fa-solid fa-shield-halved text-indigo-500 mr-1"></i>
+                    ニックネーム・ひとことステータス・カラー・IDはブラウザ内に自動記録されるため、全員が画面を閉じて開き直しても引き継がれます。
+                </p>
+                <div class="pt-2 flex justify-end gap-2">
+                    <button type="button" id="cancel-profile-btn" class="px-4 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition">
+                        キャンセル
+                    </button>
+                    <button type="submit" class="px-4 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl transition shadow-sm">
+                        保存する
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- リアルタイム投票作成モーダル -->
+    <div id="poll-modal" class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs hidden items-center justify-center p-4">
+        <div class="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-100 dark:border-slate-800 space-y-4">
+            <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                    <i class="fa-solid fa-square-poll-horizontal text-indigo-600 dark:text-indigo-400"></i>
+                    <h3 class="font-bold text-lg text-slate-900 dark:text-white">リアルタイム投票を作成</h3>
+                </div>
+                <button type="button" id="close-poll-btn" class="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+
+            <form id="poll-form" class="space-y-4">
+                <div>
+                    <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">質問・テーマ</label>
+                    <input
+                        type="text"
+                        id="poll-question-input"
+                        maxlength="80"
+                        required
+                        placeholder="例: 今日の集合時間は何時にする？"
+                        class="w-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-white outline-none"
+                    >
+                </div>
+                <div>
+                    <div class="flex items-center justify-between mb-1.5">
+                        <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300">選択肢（2〜6個）</label>
+                        <button type="button" id="add-poll-option-btn" class="text-xs text-indigo-600 dark:text-indigo-400 font-semibold hover:underline">
+                            + 選択肢を追加
+                        </button>
+                    </div>
+                    <div id="poll-options-container" class="space-y-2 max-h-48 overflow-y-auto pr-1">
+                        <!-- JSで選択肢入力欄を生成 -->
+                    </div>
+                </div>
+                <label class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                    <input type="checkbox" id="poll-multiple-checkbox" class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500">
+                    <span>複数選択を許可する</span>
+                </label>
+                <div class="pt-2 flex justify-end gap-2">
+                    <button type="button" id="cancel-poll-btn" class="px-4 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition">
+                        キャンセル
+                    </button>
+                    <button type="submit" class="px-4 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl transition shadow-sm">
+                        投票を投稿する
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- 画像拡大モーダル -->
+    <div id="image-modal" class="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-xs hidden items-center justify-center p-4">
+        <div class="relative max-w-4xl max-h-[90vh] flex flex-col items-center">
+            <div class="w-full flex items-center justify-between text-white mb-2 px-1">
+                <span id="image-modal-title" class="text-xs font-medium truncate max-w-md">image.png</span>
+                <div class="flex items-center gap-2">
+                    <a id="image-modal-download" href="#" download class="px-3 py-1.5 bg-white/15 hover:bg-white/25 rounded-xl text-xs font-medium transition flex items-center gap-1.5">
+                        <i class="fa-solid fa-download"></i>
+                        <span>保存</span>
+                    </a>
+                    <button id="close-image-modal-btn" class="p-2 bg-white/15 hover:bg-white/25 rounded-xl text-sm transition">
+                        <i class="fa-solid fa-xmark"></i>
+                    </button>
+                </div>
+            </div>
+            <img id="image-modal-img" src="" alt="拡大プレビュー" class="max-w-full max-h-[80vh] rounded-2xl shadow-2xl object-contain bg-slate-900">
+        </div>
+    </div>
+
+    <!-- お絵描きメモモーダル -->
+    <div id="draw-modal" class="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-xs hidden items-center justify-center p-4">
+        <div class="bg-white dark:bg-slate-900 rounded-2xl max-w-lg w-full p-4 sm:p-5 shadow-2xl border border-slate-100 dark:border-slate-800 space-y-3">
+            <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                    <i class="fa-solid fa-palette text-indigo-600 dark:text-indigo-400"></i>
+                    <h3 class="font-bold text-base text-slate-900 dark:text-white">お絵描きメモ</h3>
+                </div>
+                <button type="button" id="close-draw-btn" class="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <!-- ツールバー（色＆太さ） -->
+            <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-100 dark:bg-slate-800 p-2 rounded-xl">
+                <div id="draw-colors-bar" class="flex items-center gap-1.5 flex-wrap"></div>
+                <div class="flex items-center gap-1">
+                    <button type="button" data-size="3" class="js-draw-size-btn px-2 py-1 rounded-lg text-[11px] font-bold bg-indigo-600 text-white">細</button>
+                    <button type="button" data-size="7" class="js-draw-size-btn px-2 py-1 rounded-lg text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700">中</button>
+                    <button type="button" data-size="14" class="js-draw-size-btn px-2 py-1 rounded-lg text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700">太</button>
+                </div>
+            </div>
+            <!-- 描画キャンバス -->
+            <div class="rounded-xl overflow-hidden border-2 border-slate-200 dark:border-slate-700 bg-white touch-none">
+                <canvas id="draw-canvas" width="600" height="380" class="w-full h-56 sm:h-64 block cursor-crosshair bg-white"></canvas>
+            </div>
+            <div class="flex items-center justify-between gap-2 pt-1">
+                <div class="flex items-center gap-1.5">
+                    <button type="button" id="draw-undo-btn" class="px-3 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl transition flex items-center gap-1">
+                        <i class="fa-solid fa-rotate-left"></i>
+                        <span>戻す</span>
+                    </button>
+                    <button type="button" id="draw-clear-btn" class="px-3 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-slate-700 dark:text-slate-200 hover:text-rose-600 rounded-xl transition flex items-center gap-1">
+                        <i class="fa-solid fa-eraser"></i>
+                        <span>全消去</span>
+                    </button>
+                </div>
+                <button type="button" id="send-draw-btn" class="px-4 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl transition shadow-sm flex items-center gap-1.5">
+                    <i class="fa-solid fa-paper-plane"></i>
+                    <span>イラストを送信</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ボイスメッセージ録音モーダル -->
+    <div id="voice-modal" class="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-xs hidden items-center justify-center p-4">
+        <div class="bg-white dark:bg-slate-900 rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-slate-100 dark:border-slate-800 space-y-4">
+            <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                    <i class="fa-solid fa-microphone text-rose-500"></i>
+                    <h3 class="font-bold text-base text-slate-900 dark:text-white">ボイスメッセージ録音</h3>
+                </div>
+                <button type="button" id="close-voice-btn" class="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <div class="py-4 px-3 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 flex flex-col items-center text-center space-y-3">
+                <div id="voice-status-badge" class="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                    ボタンを押して録音を開始（最大60秒）
+                </div>
+                <div id="voice-timer" class="text-3xl font-mono font-bold text-slate-800 dark:text-white tracking-wider">
+                    00:00
+                </div>
+                <div class="flex items-center gap-3">
+                    <button type="button" id="voice-record-btn" class="px-4 py-2.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-md flex items-center gap-2 transition">
+                        <i class="fa-solid fa-circle"></i>
+                        <span>録音スタート</span>
+                    </button>
+                    <button type="button" id="voice-stop-btn" class="hidden px-4 py-2.5 rounded-full bg-slate-800 dark:bg-slate-700 hover:bg-slate-700 text-white text-xs font-bold shadow-md flex items-center gap-2 transition">
+                        <i class="fa-solid fa-stop"></i>
+                        <span>停止する</span>
+                    </button>
+                </div>
+                <div id="voice-preview-box" class="hidden w-full pt-2 space-y-2">
+                    <audio id="voice-preview-audio" controls class="w-full h-9"></audio>
+                </div>
+            </div>
+            <div class="flex justify-end gap-2">
+                <button type="button" id="cancel-voice-btn" class="px-4 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition">
+                    閉じる
+                </button>
+                <button type="button" id="send-voice-btn" disabled class="px-4 py-2 text-xs font-semibold bg-indigo-600 disabled:opacity-40 hover:bg-indigo-500 text-white rounded-xl transition shadow-sm flex items-center gap-1.5">
+                    <i class="fa-solid fa-paper-plane"></i>
+                    <span>音声を送信</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 好きな絵文字リアクションピッカーモーダル -->
+    <div id="emoji-picker-modal" class="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs hidden items-center justify-center p-4">
+        <div class="bg-white dark:bg-slate-900 rounded-2xl max-w-xs w-full p-4 shadow-2xl border border-slate-100 dark:border-slate-800 space-y-3">
+            <div class="flex items-center justify-between">
+                <h3 class="font-bold text-sm text-slate-900 dark:text-white">好きな絵文字でリアクション</h3>
+                <button type="button" id="close-emoji-picker-btn" class="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <div id="emoji-picker-grid" class="grid grid-cols-6 gap-1.5">
+                <!-- JSで絵文字一覧を描画 -->
+            </div>
+            <form id="custom-emoji-form" class="flex items-center gap-1.5 pt-1 border-t border-slate-200 dark:border-slate-800">
+                <input
+                    type="text"
+                    id="custom-emoji-input"
+                    maxlength="8"
+                    placeholder="キーボードから絵文字入力..."
+                    class="flex-1 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-1.5 text-sm text-slate-900 dark:text-white outline-none focus:border-indigo-500"
+                >
+                <button type="submit" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-xl transition shrink-0">
+                    追加
+                </button>
+            </form>
+        </div>
+    </div>
+
+    <!-- 合言葉ルーム招待QRコード＆コピーモーダル -->
+    <div id="invite-qr-modal" class="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-xs hidden items-center justify-center p-4">
+        <div class="bg-white dark:bg-slate-900 rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-slate-100 dark:border-slate-800 space-y-4">
+            <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                    <i class="fa-solid fa-qrcode text-indigo-600 dark:text-indigo-400"></i>
+                    <h3 class="font-bold text-base text-slate-900 dark:text-white">合言葉ルームの招待QR</h3>
+                </div>
+                <button type="button" id="close-invite-qr-btn" class="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <div class="flex flex-col items-center bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 rounded-2xl p-4 space-y-3">
+                <div class="bg-white p-3 rounded-2xl shadow-xs">
+                    <canvas id="invite-qr-canvas" width="180" height="180" class="block"></canvas>
+                </div>
+                <div class="text-center space-y-1 w-full">
+                    <div class="text-[11px] text-slate-500 dark:text-slate-400">合言葉</div>
+                    <div id="invite-passphrase-text" class="text-base font-bold text-indigo-600 dark:text-indigo-400 break-all px-2">---</div>
+                </div>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+                <button type="button" id="copy-passphrase-btn" class="py-2.5 px-3 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-xl transition flex items-center justify-center gap-1.5 shadow-sm">
+                    <i class="fa-regular fa-copy"></i>
+                    <span>合言葉をコピー</span>
+                </button>
+                <button type="button" id="copy-invite-msg-btn" class="py-2.5 px-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-semibold rounded-xl transition flex items-center justify-center gap-1.5">
+                    <i class="fa-solid fa-share-nodes"></i>
+                    <span>招待文をコピー</span>
+                </button>
+            </div>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed text-center">
+                友達のスマホカメラでQRコードを読み取るか、合言葉をコピーして送ればすぐ同じ部屋に入れます。
+            </p>
+        </div>
+    </div>
+
+    <!-- トースト通知エリア -->
+    <div id="toast-container" class="fixed top-4 right-4 z-50 flex flex-col gap-2 pointer-events-none max-w-xs w-full"></div>
+
+    <!-- メインスクリプト -->
+    <script type="module">
+        import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
+        import {
+            getFirestore,
+            collection,
+            doc,
+            addDoc,
+            setDoc,
+            getDoc,
+            updateDoc,
+            deleteDoc,
+            onSnapshot,
+            arrayUnion
+        } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+
+        // ==========================================
+        // 定数・初期設定
+        // ==========================================
+        const DEFAULT_ROOMS = [
+            { id: 'general', name: '雑談ロビー', desc: '誰でも気軽に話せるメインロビーです' },
+            { id: 'tech', name: '開発・技術', desc: 'プログラミングやAI、ガジェットの話題' },
+            { id: 'hobby', name: '趣味・ゲーム', desc: '音楽・映画・ゲームなど好きなことを共有' },
+            { id: 'help', name: '質問・相談', desc: 'わからないことをみんなで助け合う場所' }
+        ];
+
+        const AVATAR_COLORS = [
+            '#4f46e5', '#0284c7', '#059669', '#d97706', '#e11d48', '#7c3aed',
+            '#0d9488', '#ea580c', '#db2777', '#2563eb', '#65a30d', '#475569'
+        ];
+
+        const REACTION_EMOJIS = ['👍', '❤️', '😂', '🎉'];
+        const EXTRA_REACTION_EMOJIS = [
+            '🔥', '✨', '🙏', '😭', '🤣', '👏',
+            '👀', '💯', '🥳', '😍', '🤔', '😴',
+            '🙆', '🙅', '🎮', '📚', '🍚', '🎵',
+            '💪', '🤝', '💡', '⚡', '🌈', '🍀'
+        ];
+        const STATUS_PRESETS = [
+            '', '勉強中📚', 'ゲーム募集中🎮', 'ご飯中🍚',
+            '休憩中☕', '移動中🚶', '眠い😴', '通話OK🎧'
+        ];
+        const DRAW_COLORS = [
+            '#1e293b', '#ef4444', '#3b82f6', '#10b981', '#f59e0b',
+            '#8b5cf6', '#ec4899', '#06b6d4', '#f97316', '#ffffff'
+        ];
+
+        const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB
+        const MAX_EXPORT_FILE_SIZE = 25 * 1024 * 1024; // 25MB
+
+        // ==========================================
+        // アプリ状態管理
+        // ==========================================
+        let app = null;
+        let auth = null;
+        let db = null;
+        let currentUser = null;
+        let isCloudMode = false;
+        let broadcastChannel = null;
+        let peerInstance = null;
+        let p2pIsHost = false;
+        let p2pHostConn = null;
+        let p2pGuestConns = new Map();
+        let p2pConnectedRoom = null;
+        let p2pReconnectTimer = null;
+
+        let allMessages = [];
+        let currentRoomId = 'general';
+        let visitedSecretRooms = [];
+        let unreadCounts = {};
+        let searchQuery = '';
+        let replyingTo = null;
+        let editingMsgId = null;
+        let pendingFile = null;
+        let selectedColor = AVATAR_COLORS[0];
+        let onlineMembers = new Map();
+        let typingUsers = new Map();
+        let lastTypingSentAt = 0;
+        let typingStopTimer = null;
+        let soundEnabled = true;
+        let darkMode = false;
+        let emojiPickerTargetMsgId = null;
+        let audioCtx = null;
+        const youtubeMetaCache = new Map();
+
+        let userProfile = {
+            uid: '',
+            name: 'ゲスト',
+            color: AVATAR_COLORS[0],
+            status: ''
+        };
+
+        // ==========================================
+        // DOM要素の取得
+        // ==========================================
+        const sidebarBackdrop = document.getElementById('sidebar-backdrop');
+        const sidebar = document.getElementById('sidebar');
+        const statusDot = document.getElementById('status-dot');
+        const statusText = document.getElementById('status-text');
+        const closeSidebarBtn = document.getElementById('close-sidebar-btn');
+        const roomListEl = document.getElementById('room-list');
+        const secretRoomForm = document.getElementById('secret-room-form');
+        const secretRoomInput = document.getElementById('secret-room-input');
+        const sidebarInviteQrBtn = document.getElementById('sidebar-invite-qr-btn');
+        const onlineCountBadge = document.getElementById('online-count-badge');
+        const onlineMembersList = document.getElementById('online-members-list');
+        const exportLogBtn = document.getElementById('export-log-btn');
+        const importLogBtn = document.getElementById('import-log-btn');
+        const importLogInput = document.getElementById('import-log-input');
+        const userAvatarEl = document.getElementById('user-avatar');
+        const userNameDisplayEl = document.getElementById('user-name-display');
+        const userStatusDisplayEl = document.getElementById('user-status-display');
+        const userIdDisplayEl = document.getElementById('user-id-display');
+        const openProfileBtn = document.getElementById('open-profile-btn');
+        const chatDropZone = document.getElementById('chat-drop-zone');
+        const dragOverlay = document.getElementById('drag-overlay');
+        const openSidebarBtn = document.getElementById('open-sidebar-btn');
+        const currentRoomTitle = document.getElementById('current-room-title');
+        const headerInviteQrBtn = document.getElementById('header-invite-qr-btn');
+        const currentRoomDesc = document.getElementById('current-room-desc');
+        const toggleSearchBtn = document.getElementById('toggle-search-btn');
+        const toggleSoundBtn = document.getElementById('toggle-sound-btn');
+        const soundIcon = document.getElementById('sound-icon');
+        const toggleThemeBtn = document.getElementById('toggle-theme-btn');
+        const themeIcon = document.getElementById('theme-icon');
+        const clearRoomBtn = document.getElementById('clear-room-btn');
+        const searchBar = document.getElementById('search-bar');
+        const searchInput = document.getElementById('search-input');
+        const searchResultCount = document.getElementById('search-result-count');
+        const closeSearchBtn = document.getElementById('close-search-btn');
+        const pinnedBanner = document.getElementById('pinned-banner');
+        const pinnedJumpBtn = document.getElementById('pinned-jump-btn');
+        const pinnedText = document.getElementById('pinned-text');
+        const unpinBannerBtn = document.getElementById('unpin-banner-btn');
+        const messagesContainer = document.getElementById('messages-container');
+        const scrollBottomBtn = document.getElementById('scroll-bottom-btn');
+        const mentionPopup = document.getElementById('mention-popup');
+        const mentionList = document.getElementById('mention-list');
+        const replyPreviewBar = document.getElementById('reply-preview-bar');
+        const replyPreviewSender = document.getElementById('reply-preview-sender');
+        const replyPreviewText = document.getElementById('reply-preview-text');
+        const cancelReplyBtn = document.getElementById('cancel-reply-btn');
+        const filePreviewBar = document.getElementById('file-preview-bar');
+        const filePreviewIcon = document.getElementById('file-preview-icon');
+        const filePreviewName = document.getElementById('file-preview-name');
+        const filePreviewSize = document.getElementById('file-preview-size');
+        const removeFileBtn = document.getElementById('remove-file-btn');
+        const typingIndicatorBar = document.getElementById('typing-indicator-bar');
+        const typingIndicatorText = document.getElementById('typing-indicator-text');
+        const chatForm = document.getElementById('chat-form');
+        const fileInput = document.getElementById('file-input');
+        const attachFileBtn = document.getElementById('attach-file-btn');
+        const openDrawBtn = document.getElementById('open-draw-btn');
+        const openVoiceBtn = document.getElementById('open-voice-btn');
+        const openPollBtn = document.getElementById('open-poll-btn');
+        const messageInput = document.getElementById('message-input');
+        const sendBtn = document.getElementById('send-btn');
+        const profileModal = document.getElementById('profile-modal');
+        const closeProfileBtn = document.getElementById('close-profile-btn');
+        const profileForm = document.getElementById('profile-form');
+        const profileNameInput = document.getElementById('profile-name-input');
+        const profileStatusInput = document.getElementById('profile-status-input');
+        const statusPresetGrid = document.getElementById('status-preset-grid');
+        const colorPickerGrid = document.getElementById('color-picker-grid');
+        const cancelProfileBtn = document.getElementById('cancel-profile-btn');
+        const pollModal = document.getElementById('poll-modal');
+        const closePollBtn = document.getElementById('close-poll-btn');
+        const cancelPollBtn = document.getElementById('cancel-poll-btn');
+        const pollForm = document.getElementById('poll-form');
+        const pollQuestionInput = document.getElementById('poll-question-input');
+        const pollOptionsContainer = document.getElementById('poll-options-container');
+        const addPollOptionBtn = document.getElementById('add-poll-option-btn');
+        const pollMultipleCheckbox = document.getElementById('poll-multiple-checkbox');
+        const imageModal = document.getElementById('image-modal');
+        const imageModalTitle = document.getElementById('image-modal-title');
+        const imageModalDownload = document.getElementById('image-modal-download');
+        const closeImageModalBtn = document.getElementById('close-image-modal-btn');
+        const imageModalImg = document.getElementById('image-modal-img');
+        const drawModal = document.getElementById('draw-modal');
+        const closeDrawBtn = document.getElementById('close-draw-btn');
+        const drawColorsBar = document.getElementById('draw-colors-bar');
+        const drawCanvas = document.getElementById('draw-canvas');
+        const drawUndoBtn = document.getElementById('draw-undo-btn');
+        const drawClearBtn = document.getElementById('draw-clear-btn');
+        const sendDrawBtn = document.getElementById('send-draw-btn');
+        const voiceModal = document.getElementById('voice-modal');
+        const closeVoiceBtn = document.getElementById('close-voice-btn');
+        const cancelVoiceBtn = document.getElementById('cancel-voice-btn');
+        const voiceStatusBadge = document.getElementById('voice-status-badge');
+        const voiceTimer = document.getElementById('voice-timer');
+        const voiceRecordBtn = document.getElementById('voice-record-btn');
+        const voiceStopBtn = document.getElementById('voice-stop-btn');
+        const voicePreviewBox = document.getElementById('voice-preview-box');
+        const voicePreviewAudio = document.getElementById('voice-preview-audio');
+        const sendVoiceBtn = document.getElementById('send-voice-btn');
+        const emojiPickerModal = document.getElementById('emoji-picker-modal');
+        const closeEmojiPickerBtn = document.getElementById('close-emoji-picker-btn');
+        const emojiPickerGrid = document.getElementById('emoji-picker-grid');
+        const customEmojiForm = document.getElementById('custom-emoji-form');
+        const customEmojiInput = document.getElementById('custom-emoji-input');
+        const inviteQrModal = document.getElementById('invite-qr-modal');
+        const closeInviteQrBtn = document.getElementById('close-invite-qr-btn');
+        const inviteQrCanvas = document.getElementById('invite-qr-canvas');
+        const invitePassphraseText = document.getElementById('invite-passphrase-text');
+        const copyPassphraseBtn = document.getElementById('copy-passphrase-btn');
+        const copyInviteMsgBtn = document.getElementById('copy-invite-msg-btn');
+        const toastContainer = document.getElementById('toast-container');
+
+        // ==========================================
+        // ユーティリティ関数
+        // ==========================================
+        function generateUid() {
+            return 'u_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+        }
+
+        function escapeHtml(str) {
+            return String(str ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function formatFileSize(bytes) {
+            if (!bytes || bytes <= 0) return '0 B';
+            const units = ['B', 'KB', 'MB', 'GB'];
+            const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+            const val = bytes / Math.pow(1024, idx);
+            return `${val >= 10 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
+        }
+
+        function formatTime(ts) {
+            const d = new Date(ts || Date.now());
+            const hh = String(d.getHours()).padStart(2, '0');
+            const mm = String(d.getMinutes()).padStart(2, '0');
+            return `${hh}:${mm}`;
+        }
+
+        function showToast(message, type = 'info') {
+            const el = document.createElement('div');
+            const colorMap = {
+                success: 'bg-emerald-600 text-white',
+                error: 'bg-rose-600 text-white',
+                info: 'bg-slate-800 text-white border border-slate-700'
+            };
+            const iconMap = {
+                success: 'fa-circle-check',
+                error: 'fa-circle-exclamation',
+                info: 'fa-circle-info'
+            };
+            el.className = `${colorMap[type] || colorMap.info} pointer-events-auto px-3.5 py-2.5 rounded-xl shadow-lg text-xs font-medium flex items-center gap-2 transition-all duration-200 message-enter`;
+            el.innerHTML = `<i class="fa-solid ${iconMap[type] || iconMap.info}"></i><span class="leading-snug">${escapeHtml(message)}</span>`;
+            toastContainer.appendChild(el);
+            setTimeout(() => {
+                el.style.opacity = '0';
+                el.style.transform = 'translateY(-6px)';
+                setTimeout(() => el.remove(), 220);
+            }, 3200);
+        }
+
+        function playNotificationSound(isMention = false) {
+            if (!soundEnabled) return;
+            try {
+                if (!audioCtx) {
+                    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+                    if (AudioContextClass) audioCtx = new AudioContextClass();
+                }
+                if (!audioCtx) return;
+                if (audioCtx.state === 'suspended') audioCtx.resume();
+
+                const now = audioCtx.currentTime;
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.type = isMention ? 'triangle' : 'sine';
+                osc.frequency.setValueAtTime(isMention ? 880 : 660, now);
+                if (isMention) {
+                    osc.frequency.setValueAtTime(1174.66, now + 0.09);
+                }
+                gain.gain.setValueAtTime(0.001, now);
+                gain.gain.exponentialRampToValueAtTime(0.08, now + 0.02);
+                gain.gain.exponentialRampToValueAtTime(0.0001, now + (isMention ? 0.28 : 0.18));
+
+                osc.connect(gain);
+                gain.connect(audioCtx.destination);
+                osc.start(now);
+                osc.stop(now + (isMention ? 0.3 : 0.2));
+            } catch (e) {}
+        }
+
+        function extractYouTubeVideoIds(rawText) {
+            if (!rawText) return [];
+            const regex = /(?:https?:\/\/)?(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/g;
+            const ids = [];
+            let m;
+            while ((m = regex.exec(rawText)) !== null) {
+                if (m[1] && !ids.includes(m[1])) {
+                    ids.push(m[1]);
+                }
+            }
+            return ids;
+        }
+
+        async function fetchYouTubeMeta(vid) {
+            if (youtubeMetaCache.has(vid)) {
+                return youtubeMetaCache.get(vid);
+            }
+            try {
+                const targetUrl = encodeURIComponent(`https://www.youtube.com/watch?v=${vid}`);
+                const res = await fetch(`https://www.youtube.com/oembed?url=${targetUrl}&format=json`);
+                if (!res.ok) throw new Error('oEmbed failed');
+                const data = await res.json();
+                const meta = {
+                    title: data.title || 'YouTube動画',
+                    author: data.author_name || 'YouTube'
+                };
+                youtubeMetaCache.set(vid, meta);
+                document.querySelectorAll(`[data-yt-title="${vid}"]`).forEach((el) => {
+                    el.textContent = meta.title;
+                });
+                document.querySelectorAll(`[data-yt-author="${vid}"]`).forEach((el) => {
+                    el.textContent = meta.author;
+                });
+                return meta;
+            } catch (e) {
+                const fallback = { title: 'YouTube動画を開く', author: 'YouTube' };
+                youtubeMetaCache.set(vid, fallback);
+                return fallback;
+            }
+        }
+
+        function formatMessageTextWithHighlights(rawText, query = '', isMe = false) {
+            const text = String(rawText || '');
+            const urlPlaceholders = [];
+            const withTokens = text.replace(/https?:\/\/[^\s<>"']+/g, (rawUrl) => {
+                const token = `__URL_TOKEN_${urlPlaceholders.length}__`;
+                urlPlaceholders.push(rawUrl);
+                return token;
+            });
+
+            let escaped = escapeHtml(withTokens);
+
+            // @メンションハイライト
+            const myName = userProfile.name ? escapeHtml(userProfile.name) : '';
+            escaped = escaped.replace(/(^|\s)(@[^\s@<]+)/g, (match, prefix, mention) => {
+                const isMeMention = myName && mention === `@${myName}`;
+                const badgeClass = isMeMention
+                    ? 'bg-amber-300/90 text-slate-950 font-bold px-1.5 py-0.2 rounded-md'
+                    : 'bg-indigo-500/20 dark:bg-indigo-400/25 font-semibold px-1 rounded-md';
+                return `${prefix}<span class="${badgeClass}">${mention}</span>`;
+            });
+
+            // 検索キーワードハイライト
+            if (query && query.trim()) {
+                const qEscaped = escapeHtml(query.trim()).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                const regex = new RegExp(`(${qEscaped})`, 'gi');
+                escaped = escaped.replace(
+                    regex,
+                    '<mark class="bg-amber-300 text-slate-950 px-0.5 rounded-xs">$1</mark>'
+                );
+            }
+
+            // URLをクリック可能なリンクに復元
+            const linkClass = isMe
+                ? 'underline text-sky-200 hover:text-white break-all font-semibold'
+                : 'underline text-indigo-600 dark:text-indigo-400 hover:text-indigo-500 break-all font-medium';
+            urlPlaceholders.forEach((rawUrl, idx) => {
+                const safeHref = escapeHtml(rawUrl);
+                const anchor = `<a href="${safeHref}" target="_blank" rel="noopener noreferrer" class="${linkClass}">${safeHref}</a>`;
+                escaped = escaped.replace(`__URL_TOKEN_${idx}__`, anchor);
+            });
+
+            return escaped;
+        }
+
+        // ==========================================
+        // 永続ストレージ（localStorage + IndexedDB + Cookie）
+        // ==========================================
+        function openAccountDB() {
+            return new Promise((resolve, reject) => {
+                if (!window.indexedDB) {
+                    reject(new Error('IndexedDB unavailable'));
+                    return;
+                }
+                const req = indexedDB.open('SyncChatAccountDB', 1);
+                req.onupgradeneeded = (e) => {
+                    const idb = e.target.result;
+                    if (!idb.objectStoreNames.contains('account')) {
+                        idb.createObjectStore('account');
+                    }
+                };
+                req.onsuccess = (e) => resolve(e.target.result);
+                req.onerror = (e) => reject(e.target.error);
+            });
+        }
+
+        async function readAccountFromIDB() {
+            try {
+                const idb = await openAccountDB();
+                return await new Promise((resolve) => {
+                    const tx = idb.transaction('account', 'readonly');
+                    const req = tx.objectStore('account').get('profile');
+                    req.onsuccess = () => resolve(req.result || null);
+                    req.onerror = () => resolve(null);
+                });
+            } catch (e) {
+                return null;
+            }
+        }
+
+        async function writeAccountToIDB(data) {
+            try {
+                const idb = await openAccountDB();
+                await new Promise((resolve) => {
+                    const tx = idb.transaction('account', 'readwrite');
+                    tx.objectStore('account').put(data, 'profile');
+                    tx.oncomplete = () => resolve(true);
+                    tx.onerror = () => resolve(false);
+                });
+            } catch (e) {}
+        }
+
+        function readAccountFromCookie() {
+            try {
+                const match = document.cookie.match(/(?:^|;\s*)syncchat_acc=([^;]+)/);
+                if (match && match[1]) {
+                    return JSON.parse(decodeURIComponent(match[1]));
+                }
+            } catch (e) {}
+            return null;
+        }
+
+        function writeAccountToCookie(data) {
+            try {
+                const encoded = encodeURIComponent(JSON.stringify(data));
+                document.cookie = `syncchat_acc=${encoded}; path=/; max-age=31536000; SameSite=Lax`;
+            } catch (e) {}
+        }
+
+        async function loadOrInitAccount() {
+            let loaded = null;
+            try {
+                const raw = localStorage.getItem('syncchat_account_v1');
+                if (raw) loaded = JSON.parse(raw);
+            } catch (e) {}
+
+            if (!loaded || !loaded.uid) {
+                loaded = await readAccountFromIDB();
+            }
+            if (!loaded || !loaded.uid) {
+                loaded = readAccountFromCookie();
+            }
+
+            if (loaded && loaded.uid) {
+                userProfile.uid = loaded.uid;
+                userProfile.name = loaded.name || 'ゲスト';
+                userProfile.color = loaded.color || AVATAR_COLORS[0];
+                userProfile.status = loaded.status || '';
+                await saveSessionAccount();
+            } else {
+                const newUid = generateUid();
+                const randColor = AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)];
+                userProfile = {
+                    uid: newUid,
+                    name: `ゲスト_${newUid.slice(-4)}`,
+                    color: randColor,
+                    status: ''
+                };
+                await saveSessionAccount();
+            }
+        }
+
+        async function saveSessionAccount() {
+            const data = {
+                uid: userProfile.uid,
+                name: userProfile.name,
+                color: userProfile.color,
+                status: userProfile.status || ''
+            };
+            try {
+                localStorage.setItem('syncchat_account_v1', JSON.stringify(data));
+            } catch (e) {}
+            writeAccountToCookie(data);
+            await writeAccountToIDB(data);
+        }
+
+        function loadPreferences() {
+            try {
+                const savedSound = localStorage.getItem('syncchat_sound_v1');
+                if (savedSound !== null) soundEnabled = savedSound === 'true';
+                const savedTheme = localStorage.getItem('syncchat_theme_v1');
+                if (savedTheme === 'dark') {
+                    darkMode = true;
+                } else if (savedTheme === 'light') {
+                    darkMode = false;
+                } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+                    darkMode = true;
+                }
+            } catch (e) {}
+            applyThemeAndSoundUI();
+        }
+
+        function applyThemeAndSoundUI() {
+            if (darkMode) {
+                document.documentElement.classList.add('dark');
+                themeIcon.className = 'fa-solid fa-sun text-sm';
+            } else {
+                document.documentElement.classList.remove('dark');
+                themeIcon.className = 'fa-solid fa-moon text-sm';
+            }
+            if (soundEnabled) {
+                soundIcon.className = 'fa-solid fa-volume-high text-sm';
+                toggleSoundBtn.className = 'p-2 text-indigo-600 dark:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition';
+            } else {
+                soundIcon.className = 'fa-solid fa-volume-xmark text-sm';
+                toggleSoundBtn.className = 'p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition';
+            }
+        }
+
+        // ==========================================
+        // UI描画関数
+        // ==========================================
+        function updateProfileUI() {
+            const initial = (userProfile.name || 'ゲ').trim().charAt(0).toUpperCase();
+            userAvatarEl.textContent = initial;
+            userAvatarEl.style.backgroundColor = userProfile.color;
+            userNameDisplayEl.textContent = userProfile.name;
+            if (userProfile.status && userProfile.status.trim()) {
+                userStatusDisplayEl.textContent = userProfile.status.trim();
+                userStatusDisplayEl.classList.remove('hidden');
+            } else {
+                userStatusDisplayEl.textContent = '';
+                userStatusDisplayEl.classList.add('hidden');
+            }
+            userIdDisplayEl.textContent = `ID: ${userProfile.uid}`;
+            updateOnlineMember(
+                userProfile.uid,
+                userProfile.name,
+                userProfile.color,
+                currentRoomId,
+                false,
+                userProfile.status || ''
+            );
+        }
+
+        function renderRoomList() {
+            roomListEl.innerHTML = '';
+            const roomsToShow = [
+                ...DEFAULT_ROOMS,
+                ...visitedSecretRooms.map((rId) => ({
+                    id: rId,
+                    name: `合言葉: ${rId.replace('secret-', '')}`,
+                    desc: '同じ合言葉を知っているメンバー専用のルームです',
+                    isSecret: true
+                }))
+            ];
+
+            roomsToShow.forEach((room) => {
+                const isActive = room.id === currentRoomId;
+                const unread = unreadCounts[room.id] || 0;
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = `w-full text-left px-3 py-2 rounded-xl text-xs font-medium flex items-center justify-between gap-2 transition ${
+                    isActive
+                        ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-600/30'
+                        : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+                }`;
+                btn.innerHTML = `
+                    <div class="flex items-center gap-2 min-w-0">
+                        <i class="fa-solid ${room.isSecret ? 'fa-lock text-[11px]' : 'fa-hashtag text-[11px]'} ${isActive ? 'text-indigo-200' : 'text-slate-500'}"></i>
+                        <span class="truncate">${escapeHtml(room.name)}</span>
+                    </div>
+                    ${unread > 0 && !isActive ? `<span class="bg-rose-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0">${unread}</span>` : ''}
+                `;
+                btn.addEventListener('click', () => {
+                    switchRoom(room.id, room.name, room.desc);
+                    closeMobileSidebar();
+                });
+                roomListEl.appendChild(btn);
+            });
+        }
+
+        function addSystemNotice(roomId, text) {
+            const notice = {
+                id: 'sys_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+                type: 'system',
+                text,
+                room: roomId,
+                createdAt: Date.now()
+            };
+            allMessages.push(notice);
+            if (roomId === currentRoomId) {
+                renderMessages(false);
+            }
+        }
+
+        function updateOnlineMember(uid, name, color, room, notifyJoin = true, status = undefined) {
+            if (!uid) return;
+            const existing = onlineMembers.get(uid);
+            const isNewJoin = !existing && uid !== userProfile.uid && notifyJoin;
+            const nextStatus = status !== undefined ? status : existing?.status || '';
+            onlineMembers.set(uid, {
+                uid,
+                name: name || 'ゲスト',
+                color: color || '#4f46e5',
+                room: room || 'general',
+                status: nextStatus,
+                lastSeen: Date.now()
+            });
+            if (isNewJoin && (room || 'general') === currentRoomId) {
+                const label = String(name || 'ゲスト').endsWith('さん') ? name : `${name || 'ゲスト'}さん`;
+                addSystemNotice(currentRoomId, `${label}が入室しました`);
+            }
+            renderOnlineMembers();
+        }
+
+        function removeOnlineMember(uid, notifyLeave = true) {
+            const existing = onlineMembers.get(uid);
+            if (!existing) return;
+            onlineMembers.delete(uid);
+            if (notifyLeave && existing.room === currentRoomId && uid !== userProfile.uid) {
+                const label = String(existing.name || 'ゲスト').endsWith('さん') ? existing.name : `${existing.name || 'ゲスト'}さん`;
+                addSystemNotice(currentRoomId, `${label}が退室しました`);
+            }
+            renderOnlineMembers();
+        }
+
+        function renderOnlineMembers() {
+            const now = Date.now();
+            const activeList = [];
+            for (const [uid, info] of onlineMembers.entries()) {
+                if (uid === userProfile.uid || now - info.lastSeen < 20000) {
+                    activeList.push(info);
+                } else {
+                    onlineMembers.delete(uid);
+                }
+            }
+            onlineCountBadge.textContent = `${activeList.length}人`;
+            onlineMembersList.innerHTML = '';
+            activeList.forEach((m) => {
+                const initial = (m.name || 'ゲ').trim().charAt(0).toUpperCase();
+                const isMe = m.uid === userProfile.uid;
+                const statusBadge =
+                    m.status && m.status.trim()
+                        ? `<div class="text-[10px] text-emerald-400/90 truncate leading-tight">${escapeHtml(m.status.trim())}</div>`
+                        : '';
+                const row = document.createElement('div');
+                row.className = 'flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-slate-800/60 text-xs';
+                row.innerHTML = `
+                    <div class="flex items-center gap-2 min-w-0">
+                        <div class="relative shrink-0">
+                            <div class="w-6 h-6 rounded-full flex items-center justify-center text-white font-bold text-[10px]" style="background-color: ${escapeHtml(m.color)}">${escapeHtml(initial)}</div>
+                            <span class="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-slate-900"></span>
+                        </div>
+                        <div class="min-w-0">
+                            <div class="text-slate-200 truncate leading-tight">${escapeHtml(m.name)}</div>
+                            ${statusBadge}
+                        </div>
+                    </div>
+                    ${isMe ? '<span class="text-[10px] text-indigo-400 font-semibold shrink-0">自分</span>' : ''}
+                `;
+                onlineMembersList.appendChild(row);
+            });
+        }
+
+        function renderTypingIndicator() {
+            const now = Date.now();
+            const activeTypers = [];
+            for (const [uid, info] of typingUsers.entries()) {
+                if (uid !== userProfile.uid && info.room === currentRoomId && now - info.updatedAt < 4500) {
+                    activeTypers.push(info.name || '誰か');
+                } else if (now - info.updatedAt >= 4500) {
+                    typingUsers.delete(uid);
+                }
+            }
+
+            if (activeTypers.length === 0) {
+                typingIndicatorBar.classList.add('hidden');
+                typingIndicatorText.textContent = '';
+                return;
+            }
+
+            const formatHonorific = (n) => (String(n).endsWith('さん') ? n : `${n}さん`);
+            let label = '';
+            if (activeTypers.length === 1) {
+                label = `${formatHonorific(activeTypers[0])}が入力中...`;
+            } else if (activeTypers.length === 2) {
+                label = `${formatHonorific(activeTypers[0])}と${formatHonorific(activeTypers[1])}が入力中...`;
+            } else {
+                const othersCount = activeTypers.length - 2;
+                label = `${formatHonorific(activeTypers[0])}と${formatHonorific(activeTypers[1])}と他${othersCount}人が入力中...`;
+            }
+
+            typingIndicatorText.textContent = label;
+            typingIndicatorBar.classList.remove('hidden');
+        }
+
+        function updatePinnedBanner(roomMsgs) {
+            const pinnedMsgs = roomMsgs.filter((m) => m.pinned);
+            if (pinnedMsgs.length === 0) {
+                pinnedBanner.classList.add('hidden');
+                pinnedBanner.dataset.msgId = '';
+                return;
+            }
+            const latestPinned = pinnedMsgs[pinnedMsgs.length - 1];
+            pinnedBanner.dataset.msgId = latestPinned.id;
+            const summary = latestPinned.text
+                ? latestPinned.text
+                : latestPinned.poll
+                ? `投票: ${latestPinned.poll.question}`
+                : latestPinned.file
+                ? `添付: ${latestPinned.file.name}`
+                : 'メッセージ';
+            pinnedText.textContent = `${latestPinned.senderName}: ${summary}`;
+            pinnedBanner.classList.remove('hidden');
+        }
+
+        function buildPollCardHTML(msg) {
+            if (!msg.poll) return '';
+            const poll = msg.poll;
+            const options = Array.isArray(poll.options) ? poll.options : [];
+            const totalVotes = options.reduce((sum, opt) => sum + (Array.isArray(opt.voters) ? opt.voters.length : 0), 0);
+
+            const optionsHtml = options
+                .map((opt, idx) => {
+                    const voters = Array.isArray(opt.voters) ? opt.voters : [];
+                    const voted = voters.includes(userProfile.uid);
+                    const pct = totalVotes > 0 ? Math.round((voters.length / totalVotes) * 100) : 0;
+                    return `
+                        <button
+                            type="button"
+                            data-msg-id="${escapeHtml(msg.id)}"
+                            data-option-idx="${idx}"
+                            class="js-poll-vote-btn w-full text-left relative overflow-hidden rounded-xl border px-3 py-2 transition ${
+                                voted
+                                    ? 'border-indigo-400 bg-indigo-500/15 font-semibold'
+                                    : 'border-slate-300/70 dark:border-slate-600/70 bg-white/70 dark:bg-slate-900/50 hover:bg-white dark:hover:bg-slate-800'
+                            }"
+                        >
+                            <div class="absolute inset-y-0 left-0 bg-indigo-500/20 transition-all duration-300" style="width: ${pct}%"></div>
+                            <div class="relative flex items-center justify-between gap-2 text-xs">
+                                <span class="flex items-center gap-1.5 min-w-0">
+                                    <i class="fa-solid ${voted ? 'fa-circle-check text-indigo-500' : 'fa-regular fa-circle text-slate-400'}"></i>
+                                    <span class="truncate">${escapeHtml(opt.text)}</span>
+                                </span>
+                                <span class="font-mono text-[11px] shrink-0">${voters.length}票 (${pct}%)</span>
+                            </div>
+                        </button>
+                    `;
+                })
+                .join('');
+
+            return `
+                <div class="mt-2 p-3 rounded-xl bg-slate-900/5 dark:bg-slate-950/50 border border-slate-300/60 dark:border-slate-700/80 space-y-2 min-w-[230px] sm:min-w-[280px]">
+                    <div class="flex items-start justify-between gap-2">
+                        <div class="font-bold text-xs flex items-center gap-1.5">
+                            <i class="fa-solid fa-square-poll-horizontal text-indigo-500"></i>
+                            <span>${escapeHtml(poll.question)}</span>
+                        </div>
+                        <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
+                            ${poll.multiple ? '複数可' : '1人1票'}
+                        </span>
+                    </div>
+                    <div class="space-y-1.5">${optionsHtml}</div>
+                    <div class="text-[10px] opacity-75 text-right">合計 ${totalVotes} 票</div>
+                </div>
+            `;
+        }
+
+        function buildFileAttachmentHTML(file) {
+            if (!file) return '';
+            const mime = file.type || '';
+            const safeName = escapeHtml(file.name || '添付ファイル');
+            const safeSize = formatFileSize(file.size || 0);
+            const url = file.url || '';
+
+            if (mime.startsWith('image/') && url) {
+                return `
+                    <div class="mt-2 space-y-1">
+                        <img
+                            src="${escapeHtml(url)}"
+                            alt="${safeName}"
+                            data-url="${escapeHtml(url)}"
+                            data-name="${safeName}"
+                            class="js-preview-image max-h-60 max-w-full rounded-xl object-contain cursor-zoom-in border border-black/10 bg-white/80"
+                        >
+                        <div class="text-[10px] opacity-75 flex items-center justify-between gap-2">
+                            <span class="truncate">${safeName}</span>
+                            <span>${safeSize}</span>
+                        </div>
+                    </div>
+                `;
+            }
+
+            if (mime.startsWith('video/') && url) {
+                return `
+                    <div class="mt-2 space-y-1">
+                        <video src="${escapeHtml(url)}" controls class="max-h-60 max-w-full rounded-xl border border-black/10 bg-black"></video>
+                        <div class="text-[10px] opacity-75 flex items-center justify-between gap-2">
+                            <span class="truncate">${safeName}</span>
+                            <span>${safeSize}</span>
+                        </div>
+                    </div>
+                `;
+            }
+
+            if (mime.startsWith('audio/') && url) {
+                return `
+                    <div class="mt-2 p-2.5 rounded-xl bg-black/5 dark:bg-white/10 space-y-1.5 min-w-[220px]">
+                        <div class="flex items-center gap-1.5 text-[11px] font-medium">
+                            <i class="fa-solid fa-waveform-lines text-indigo-500"></i>
+                            <span class="truncate">${safeName}</span>
+                        </div>
+                        <audio src="${escapeHtml(url)}" controls class="w-full h-8"></audio>
+                    </div>
+                `;
+            }
+
+            return `
+                <div class="mt-2 p-2.5 rounded-xl bg-black/5 dark:bg-white/10 border border-black/10 flex items-center justify-between gap-3">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                        <div class="w-8 h-8 rounded-lg bg-indigo-500/20 flex items-center justify-center shrink-0">
+                            <i class="fa-solid fa-file-arrow-down text-sm"></i>
+                        </div>
+                        <div class="min-w-0">
+                            <div class="text-xs font-semibold truncate">${safeName}</div>
+                            <div class="text-[10px] opacity-75">${safeSize}</div>
+                        </div>
+                    </div>
+                    ${
+                        url
+                            ? `<a href="${escapeHtml(url)}" download="${safeName}" class="px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white text-[11px] font-semibold hover:bg-indigo-500 transition shrink-0">保存</a>`
+                            : '<span class="text-[10px] opacity-60 shrink-0">期限切れ</span>'
+                    }
+                </div>
+            `;
+        }
+
+        function renderMessages(scrollToBottom = false) {
+            const wasAtBottom =
+                messagesContainer.scrollHeight - messagesContainer.scrollTop - messagesContainer.clientHeight < 90;
+
+            const roomMsgs = allMessages
+                .filter((m) => (m.room || 'general') === currentRoomId)
+                .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+
+            updatePinnedBanner(roomMsgs);
+
+            let filteredMsgs = roomMsgs;
+            if (searchQuery && searchQuery.trim()) {
+                const q = searchQuery.trim().toLowerCase();
+                filteredMsgs = roomMsgs.filter((m) => {
+                    if (m.type === 'system') return false;
+                    const textMatch = (m.text || '').toLowerCase().includes(q);
+                    const senderMatch = (m.senderName || '').toLowerCase().includes(q);
+                    const fileMatch = (m.file?.name || '').toLowerCase().includes(q);
+                    const pollMatch =
+                        (m.poll?.question || '').toLowerCase().includes(q) ||
+                        (m.poll?.options || []).some((o) => (o.text || '').toLowerCase().includes(q));
+                    return textMatch || senderMatch || fileMatch || pollMatch;
+                });
+                searchResultCount.textContent = `${filteredMsgs.length}件ヒット`;
+            } else {
+                searchResultCount.textContent = '';
+            }
+
+            messagesContainer.innerHTML = '';
+
+            if (filteredMsgs.length === 0) {
+                messagesContainer.innerHTML = `
+                    <div class="h-full flex flex-col items-center justify-center text-center py-12 px-4 text-slate-400">
+                        <div class="w-14 h-14 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center mb-3">
+                            <i class="fa-regular fa-comment-dots text-2xl text-indigo-500"></i>
+                        </div>
+                        <p class="text-sm font-semibold text-slate-600 dark:text-slate-300">
+                            ${searchQuery ? '一致するメッセージが見つかりません' : 'まだメッセージがありません'}
+                        </p>
+                        <p class="text-xs mt-1">
+                            ${searchQuery ? '別のキーワードで検索してみてください' : '最初のメッセージやお絵描き・投票を送ってみましょう！'}
+                        </p>
+                    </div>
+                `;
+                return;
+            }
+
+            filteredMsgs.forEach((msg) => {
+                if (msg.type === 'system') {
+                    const sysDiv = document.createElement('div');
+                    sysDiv.className = 'flex justify-center my-2';
+                    sysDiv.innerHTML = `
+                        <span class="px-3 py-1 rounded-full bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-400 text-[11px] font-medium">
+                            ${escapeHtml(msg.text)}
+                        </span>
+                    `;
+                    messagesContainer.appendChild(sysDiv);
+                    return;
+                }
+
+                const isMe = msg.senderId === userProfile.uid;
+                const initial = (msg.senderName || 'ゲ').trim().charAt(0).toUpperCase();
+                const reactions = msg.reactions || {};
+                const readByList = Array.isArray(msg.readBy)
+                    ? msg.readBy.filter((uid) => uid && uid !== msg.senderId)
+                    : [];
+                const readCountLabel =
+                    isMe && readByList.length > 0
+                        ? `<span class="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">既読 ${readByList.length}</span>`
+                        : '';
+
+                // リプライ引用ブロック
+                const replyQuoteHtml = msg.replyTo
+                    ? `
+                        <button
+                            type="button"
+                            data-target-id="${escapeHtml(msg.replyTo.id)}"
+                            class="js-jump-reply w-full text-left mb-1.5 px-2.5 py-1.5 rounded-xl border-l-2 ${
+                                isMe
+                                    ? 'bg-indigo-700/60 border-indigo-200 text-indigo-100'
+                                    : 'bg-slate-100 dark:bg-slate-700/70 border-indigo-500 text-slate-600 dark:text-slate-300'
+                            } text-[11px] block hover:opacity-90 transition"
+                        >
+                            <div class="font-bold truncate">${escapeHtml(msg.replyTo.senderName || 'ゲスト')}</div>
+                            <div class="truncate opacity-85">${escapeHtml(msg.replyTo.text || '添付メッセージ')}</div>
+                        </button>
+                    `
+                    : '';
+
+                // 本文または編集中フォーム
+                let bodyContentHtml = '';
+                if (editingMsgId === msg.id) {
+                    bodyContentHtml = `
+                        <div class="space-y-2 min-w-[220px]">
+                            <textarea
+                                id="edit-textarea-${escapeHtml(msg.id)}"
+                                rows="2"
+                                maxlength="500"
+                                class="w-full rounded-xl p-2 text-xs text-slate-900 bg-white border border-indigo-300 outline-none resize-none"
+                            >${escapeHtml(msg.text || '')}</textarea>
+                            <div class="flex justify-end gap-1.5">
+                                <button type="button" class="js-cancel-edit px-2.5 py-1 rounded-lg text-[11px] bg-black/20 text-white hover:bg-black/30">キャンセル</button>
+                                <button type="button" data-msg-id="${escapeHtml(msg.id)}" class="js-save-edit px-2.5 py-1 rounded-lg text-[11px] bg-white text-indigo-600 font-bold hover:bg-indigo-50">保存</button>
+                            </div>
+                        </div>
+                    `;
+                } else {
+                    const textHtml = msg.text
+                        ? `<p class="text-sm whitespace-pre-wrap break-words leading-relaxed">${formatMessageTextWithHighlights(msg.text, searchQuery, isMe)}</p>`
+                        : '';
+                    const ytIds = extractYouTubeVideoIds(msg.text || '');
+                    const ytHtml =
+                        ytIds.length > 0
+                            ? ytIds
+                                  .slice(0, 2)
+                                  .map((vid) => {
+                                      const cached = youtubeMetaCache.get(vid);
+                                      if (!cached) {
+                                          fetchYouTubeMeta(vid);
+                                      }
+                                      const titleText = cached ? cached.title : 'YouTube動画';
+                                      const authorText = cached ? cached.author : 'YouTube';
+                                      const watchUrl = `https://www.youtube.com/watch?v=${escapeHtml(vid)}`;
+                                      const thumbUrl = `https://i.ytimg.com/vi/${escapeHtml(vid)}/hqdefault.jpg`;
+                                      return `
+                                        <div class="mt-2 rounded-xl overflow-hidden border border-black/15 dark:border-slate-700 bg-slate-950 text-white w-full min-w-[230px] sm:min-w-[300px] shadow-xs" data-yt-card="${escapeHtml(vid)}">
+                                            <a href="${watchUrl}" target="_blank" rel="noopener noreferrer" class="block relative aspect-video bg-slate-900 group overflow-hidden">
+                                                <img
+                                                    src="${thumbUrl}"
+                                                    alt="YouTubeサムネイル"
+                                                    class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                                    onerror="this.src='https://placehold.co/480x270/0f172a/ffffff?text=YouTube'"
+                                                >
+                                                <div class="absolute inset-0 bg-black/25 group-hover:bg-black/15 transition flex items-center justify-center">
+                                                    <div class="w-14 h-10 rounded-2xl bg-red-600 group-hover:bg-red-500 shadow-lg flex items-center justify-center transition transform group-hover:scale-110">
+                                                        <i class="fa-solid fa-play text-white text-base ml-0.5"></i>
+                                                    </div>
+                                                </div>
+                                                <span class="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/80 text-[10px] font-semibold text-white">
+                                                    YouTubeで再生 <i class="fa-solid fa-arrow-up-right-from-square text-[9px] ml-0.5"></i>
+                                                </span>
+                                            </a>
+                                            <div class="px-3 py-2 bg-slate-900 flex items-center justify-between gap-2">
+                                                <div class="min-w-0">
+                                                    <div data-yt-title="${escapeHtml(vid)}" class="text-xs font-bold text-white truncate">${escapeHtml(titleText)}</div>
+                                                    <div data-yt-author="${escapeHtml(vid)}" class="text-[10px] text-slate-400 truncate">${escapeHtml(authorText)}</div>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    data-yt-embed-vid="${escapeHtml(vid)}"
+                                                    title="アプリ内埋め込み再生を試す"
+                                                    class="js-yt-try-embed px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300 font-medium shrink-0 transition"
+                                                >
+                                                    埋め込み
+                                                </button>
+                                            </div>
+                                        </div>
+                                    `;
+                                  })
+                                  .join('')
+                            : '';
+                    const pollHtml = buildPollCardHTML(msg);
+                    const fileHtml = buildFileAttachmentHTML(msg.file);
+                    bodyContentHtml = `${replyQuoteHtml}${textHtml}${ytHtml}${pollHtml}${fileHtml}`;
+                }
+
+                // リアクションボタン生成
+                const customEmojis = Object.keys(reactions).filter(
+                    (em) =>
+                        !REACTION_EMOJIS.includes(em) &&
+                        Array.isArray(reactions[em]) &&
+                        reactions[em].length > 0
+                );
+                const displayEmojis = [...REACTION_EMOJIS, ...customEmojis];
+                const reactionButtonsHtml =
+                    displayEmojis
+                        .map((emoji) => {
+                            const users = Array.isArray(reactions[emoji]) ? reactions[emoji] : [];
+                            const reacted = users.includes(userProfile.uid);
+                            const countLabel =
+                                users.length > 0 ? `<span class="ml-1 text-[11px] font-semibold">${users.length}</span>` : '';
+                            return `
+                                <button
+                                    type="button"
+                                    data-msg-id="${escapeHtml(msg.id)}"
+                                    data-emoji="${escapeHtml(emoji)}"
+                                    class="js-reaction-btn inline-flex items-center px-2 py-0.5 rounded-full text-xs border transition ${
+                                        reacted
+                                            ? 'bg-indigo-50 dark:bg-indigo-950 border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300'
+                                            : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                                    }"
+                                >
+                                    <span>${escapeHtml(emoji)}</span>${countLabel}
+                                </button>
+                            `;
+                        })
+                        .join('') +
+                    `<button
+                        type="button"
+                        data-msg-id="${escapeHtml(msg.id)}"
+                        title="好きな絵文字でリアクション"
+                        class="js-open-emoji-picker inline-flex items-center justify-center w-6 h-6 rounded-full text-xs border bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-700 transition"
+                    >
+                        <i class="fa-regular fa-face-smile text-[11px]"></i>
+                    </button>`;
+
+                // アクションボタン群
+                const actionButtonsHtml = `
+                    <div class="flex items-center gap-1 opacity-80 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                        <button type="button" data-msg-id="${escapeHtml(msg.id)}" title="返信する" class="js-reply-btn p-1.5 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800">
+                            <i class="fa-solid fa-reply text-xs"></i>
+                        </button>
+                        <button type="button" data-msg-id="${escapeHtml(msg.id)}" title="${msg.pinned ? 'ピン留め解除' : 'ピン留めする'}" class="js-pin-btn p-1.5 ${msg.pinned ? 'text-amber-500' : 'text-slate-400 hover:text-amber-500'} rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800">
+                            <i class="fa-solid fa-thumbtack text-xs"></i>
+                        </button>
+                        ${
+                            isMe && msg.text && !msg.poll
+                                ? `<button type="button" data-msg-id="${escapeHtml(msg.id)}" title="編集する" class="js-edit-btn p-1.5 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800">
+                                    <i class="fa-solid fa-pen text-xs"></i>
+                                   </button>`
+                                : ''
+                        }
+                        ${
+                            isMe
+                                ? `<button type="button" data-msg-id="${escapeHtml(msg.id)}" title="削除する" class="js-delete-btn p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800">
+                                    <i class="fa-regular fa-trash-can text-xs"></i>
+                                   </button>`
+                                : ''
+                        }
+                    </div>
+                `;
+
+                const wrapper = document.createElement('div');
+                wrapper.id = `msg-${msg.id}`;
+                wrapper.className = `group flex items-end gap-2.5 message-enter ${isMe ? 'flex-row-reverse' : ''}`;
+
+                wrapper.innerHTML = `
+                    <div class="w-8 h-8 rounded-full flex items-center justify-center text-white font-bold text-xs shrink-0 shadow-xs" style="background-color: ${escapeHtml(msg.senderColor || '#4f46e5')}">
+                        ${escapeHtml(initial)}
+                    </div>
+                    <div class="flex flex-col max-w-[82%] sm:max-w-[70%] ${isMe ? 'items-end' : 'items-start'}">
+                        <div class="flex items-center gap-2 mb-1 px-1 ${isMe ? 'flex-row-reverse' : ''}">
+                            <span class="text-[11px] font-semibold text-slate-600 dark:text-slate-300">${escapeHtml(msg.senderName || 'ゲスト')}</span>
+                            <span class="text-[10px] text-slate-400">${formatTime(msg.createdAt)}</span>
+                            ${msg.edited ? '<span class="text-[10px] text-slate-400">(編集済み)</span>' : ''}
+                            ${readCountLabel}
+                        </div>
+                        <div class="flex items-center gap-1.5 ${isMe ? 'flex-row-reverse' : ''}">
+                            <div class="px-3.5 py-2.5 rounded-2xl shadow-xs ${
+                                isMe
+                                    ? 'bg-indigo-600 text-white rounded-br-sm'
+                                    : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700 rounded-bl-sm'
+                            }">
+                                ${bodyContentHtml}
+                            </div>
+                            ${actionButtonsHtml}
+                        </div>
+                        <div class="flex flex-wrap items-center gap-1 mt-1.5 px-0.5 ${isMe ? 'justify-end' : ''}">
+                            ${reactionButtonsHtml}
+                        </div>
+                    </div>
+                `;
+
+                messagesContainer.appendChild(wrapper);
+            });
+
+            if (scrollToBottom || wasAtBottom) {
+                messagesContainer.scrollTop = messagesContainer.scrollHeight;
+            }
+        }
+
+        function switchRoom(roomId, roomName, roomDesc) {
+            currentRoomId = roomId;
+            unreadCounts[roomId] = 0;
+            editingMsgId = null;
+            currentRoomTitle.textContent = roomName;
+            currentRoomDesc.textContent = roomDesc;
+            updateInviteButtonVisibility();
+            renderRoomList();
+            renderMessages(true);
+            renderTypingIndicator();
+            markCurrentRoomMessagesAsRead();
+            broadcastPresence('PRESENCE_PING');
+            if (!isCloudMode) {
+                connectP2PRoom(roomId);
+            }
+        }
+
+        // ==========================================
+        // 既読・入力中・プレゼンス同期
+        // ==========================================
+        async function markCurrentRoomMessagesAsRead() {
+            if (document.hidden || !userProfile.uid) return;
+            const unreadTargets = allMessages.filter(
+                (m) =>
+                    m.type !== 'system' &&
+                    (m.room || 'general') === currentRoomId &&
+                    m.senderId !== userProfile.uid &&
+                    (!Array.isArray(m.readBy) || !m.readBy.includes(userProfile.uid))
+            );
+            if (unreadTargets.length === 0) return;
+
+            const updatedIds = [];
+            unreadTargets.forEach((m) => {
+                if (!Array.isArray(m.readBy)) m.readBy = [];
+                if (!m.readBy.includes(userProfile.uid)) {
+                    m.readBy.push(userProfile.uid);
+                    updatedIds.push(m.id);
+                }
+            });
+
+            if (updatedIds.length === 0) return;
+
+            if (isCloudMode && db) {
+                const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+                for (const id of updatedIds) {
+                    try {
+                        const msgRef = doc(db, 'artifacts', appId, 'public', 'data', 'messages', id);
+                        await updateDoc(msgRef, { readBy: arrayUnion(userProfile.uid) });
+                    } catch (e) {}
+                }
+            } else {
+                const payload = {
+                    type: 'READ_RECEIPT',
+                    msgIds: updatedIds,
+                    readerId: userProfile.uid,
+                    room: currentRoomId
+                };
+                if (broadcastChannel) {
+                    try {
+                        broadcastChannel.postMessage(payload);
+                    } catch (e) {}
+                }
+                broadcastP2P(payload);
+            }
+        }
+
+        function sendTypingSignal(isTyping) {
+            if (!userProfile.uid) return;
+            const payload = {
+                type: 'TYPING_STATUS',
+                uid: userProfile.uid,
+                name: userProfile.name,
+                room: currentRoomId,
+                isTyping
+            };
+            if (!isCloudMode) {
+                if (broadcastChannel) {
+                    try {
+                        broadcastChannel.postMessage(payload);
+                    } catch (e) {}
+                }
+                broadcastP2P(payload);
+            }
+        }
+
+        async function broadcastPresence(eventType = 'PRESENCE_PING') {
+            if (!userProfile.uid) return;
+            updateOnlineMember(
+                userProfile.uid,
+                userProfile.name,
+                userProfile.color,
+                currentRoomId,
+                false,
+                userProfile.status || ''
+            );
+            const payload = {
+                type: eventType,
+                uid: userProfile.uid,
+                name: userProfile.name,
+                color: userProfile.color,
+                status: userProfile.status || '',
+                room: currentRoomId
+            };
+            if (isCloudMode && db && currentUser) {
+                try {
+                    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+                    const presRef = doc(db, 'artifacts', appId, 'public', 'data', 'presence', userProfile.uid);
+                    await setDoc(presRef, {
+                        uid: userProfile.uid,
+                        name: userProfile.name,
+                        color: userProfile.color,
+                        status: userProfile.status || '',
+                        room: currentRoomId,
+                        online: eventType !== 'PRESENCE_LEAVE',
+                        updatedAt: Date.now()
+                    });
+                } catch (e) {}
+            } else {
+                if (broadcastChannel) {
+                    try {
+                        broadcastChannel.postMessage(payload);
+                    } catch (e) {}
+                }
+                broadcastP2P(payload);
+            }
+        }
+
+        // ==========================================
+        // 別端末間 P2P リアルタイム同期（WebRTC / PeerJS）
+        // ==========================================
+        function roomIdToPeerHostId(roomId) {
+            const bytes = new TextEncoder().encode(String(roomId || 'general'));
+            const hex = Array.from(bytes)
+                .map((b) => b.toString(16).padStart(2, '0'))
+                .join('');
+            return `syncchat-v2-${hex}-host`;
+        }
+
+        function updateP2PStatusUI() {
+            if (isCloudMode) return;
+            statusDot.className = 'w-2 h-2 rounded-full bg-emerald-500';
+            if (p2pIsHost) {
+                const count = p2pGuestConns.size;
+                statusText.textContent =
+                    count > 0 ? `オンライン（端末間同期・${count + 1}台接続中）` : 'オンライン（別端末と接続待機中）';
+            } else if (p2pHostConn && p2pHostConn.open) {
+                statusText.textContent = 'オンライン（別端末とリアルタイム同期中）';
+            } else {
+                statusText.textContent = 'オンライン（ライブ同期）';
+            }
+        }
+
+        async function serializeMessageForP2P(msg) {
+            const copy = {
+                id: msg.id,
+                text: msg.text || '',
+                senderId: msg.senderId || '',
+                senderName: msg.senderName || 'ゲスト',
+                senderColor: msg.senderColor || '#4f46e5',
+                room: msg.room || 'general',
+                createdAt: msg.createdAt || Date.now(),
+                reactions: msg.reactions || {},
+                readBy: Array.isArray(msg.readBy) ? msg.readBy : [],
+                replyTo: msg.replyTo || null,
+                pinned: Boolean(msg.pinned),
+                edited: Boolean(msg.edited),
+                poll: msg.poll || null
+            };
+            if (msg.file) {
+                const filePayload = {
+                    name: msg.file.name || 'file',
+                    size: msg.file.size || 0,
+                    type: msg.file.type || 'application/octet-stream'
+                };
+                if (msg.file.blob && msg.file.blob.size <= 15 * 1024 * 1024) {
+                    try {
+                        filePayload.buffer = await msg.file.blob.arrayBuffer();
+                    } catch (e) {}
+                }
+                copy.file = filePayload;
+            }
+            return copy;
+        }
+
+        function deserializeMessageFromP2P(rawMsg) {
+            const msg = { ...rawMsg };
+            if (msg.file) {
+                const fileObj = {
+                    name: msg.file.name || '添付ファイル',
+                    size: msg.file.size || 0,
+                    type: msg.file.type || 'application/octet-stream'
+                };
+                if (msg.file.buffer) {
+                    try {
+                        const blob = new Blob([msg.file.buffer], { type: fileObj.type });
+                        fileObj.blob = blob;
+                        fileObj.url = URL.createObjectURL(blob);
+                    } catch (e) {}
+                }
+                msg.file = fileObj;
+            }
+            return msg;
+        }
+
+        async function broadcastP2P(payload, excludePeerId = null) {
+            if (isCloudMode || !peerInstance) return;
+            let wirePayload = payload;
+            if (payload.type === 'NEW_MESSAGE' && payload.message) {
+                wirePayload = { ...payload, message: await serializeMessageForP2P(payload.message) };
+            } else if (payload.type === 'SYNC_STATE' && Array.isArray(payload.messages)) {
+                const serializedList = [];
+                for (const m of payload.messages) {
+                    if (m.type !== 'system') {
+                        serializedList.push(await serializeMessageForP2P(m));
+                    }
+                }
+                wirePayload = { ...payload, messages: serializedList };
+            }
+
+            if (p2pIsHost) {
+                for (const [peerId, conn] of p2pGuestConns.entries()) {
+                    if (peerId !== excludePeerId && conn && conn.open) {
+                        try {
+                            conn.send(wirePayload);
+                        } catch (e) {}
+                    }
+                }
+            } else if (p2pHostConn && p2pHostConn.open) {
+                try {
+                    p2pHostConn.send(wirePayload);
+                } catch (e) {}
+            }
+        }
+
+        function handleIncomingNewMessage(incoming, playSound = true) {
+            if (allMessages.some((m) => m.id === incoming.id)) return;
+            allMessages.push(incoming);
+            const msgRoom = incoming.room || 'general';
+            if (msgRoom === currentRoomId) {
+                renderMessages(false);
+                markCurrentRoomMessagesAsRead();
+            } else {
+                unreadCounts[msgRoom] = (unreadCounts[msgRoom] || 0) + 1;
+                renderRoomList();
+            }
+            if (playSound && incoming.senderId !== userProfile.uid) {
+                const isMentioned =
+                    userProfile.name && (incoming.text || '').includes(`@${userProfile.name}`);
+                playNotificationSound(isMentioned);
+            }
+        }
+
+        function handleIncomingP2PPayload(data, fromPeerId) {
+            if (!data || !data.type) return;
+
+            if (data.type === 'NEW_MESSAGE' && data.message) {
+                const incoming = deserializeMessageFromP2P(data.message);
+                handleIncomingNewMessage(incoming, true);
+                if (broadcastChannel) broadcastChannel.postMessage({ type: 'NEW_MESSAGE', message: incoming });
+                if (p2pIsHost) broadcastP2P({ type: 'NEW_MESSAGE', message: incoming }, fromPeerId);
+            } else if (data.type === 'UPDATE_REACTION') {
+                const target = allMessages.find((m) => m.id === data.msgId);
+                if (target) {
+                    target.reactions = data.reactions;
+                    renderMessages(false);
+                    if (broadcastChannel) broadcastChannel.postMessage(data);
+                    if (p2pIsHost) broadcastP2P(data, fromPeerId);
+                }
+            } else if (data.type === 'UPDATE_MESSAGE') {
+                const target = allMessages.find((m) => m.id === data.msgId);
+                if (target) {
+                    Object.assign(target, data.patch);
+                    renderMessages(false);
+                    if (broadcastChannel) broadcastChannel.postMessage(data);
+                    if (p2pIsHost) broadcastP2P(data, fromPeerId);
+                }
+            } else if (data.type === 'DELETE_MESSAGE') {
+                const prevLen = allMessages.length;
+                allMessages = allMessages.filter((m) => m.id !== data.msgId);
+                if (allMessages.length !== prevLen) {
+                    renderMessages(false);
+                    if (broadcastChannel) broadcastChannel.postMessage(data);
+                    if (p2pIsHost) broadcastP2P(data, fromPeerId);
+                }
+            } else if (data.type === 'READ_RECEIPT' && Array.isArray(data.msgIds)) {
+                let changed = false;
+                data.msgIds.forEach((id) => {
+                    const target = allMessages.find((m) => m.id === id);
+                    if (target) {
+                        if (!Array.isArray(target.readBy)) target.readBy = [];
+                        if (!target.readBy.includes(data.readerId)) {
+                            target.readBy.push(data.readerId);
+                            changed = true;
+                        }
+                    }
+                });
+                if (changed) {
+                    renderMessages(false);
+                    if (broadcastChannel) broadcastChannel.postMessage(data);
+                    if (p2pIsHost) broadcastP2P(data, fromPeerId);
+                }
+            } else if (data.type === 'TYPING_STATUS') {
+                if (data.isTyping) {
+                    typingUsers.set(data.uid, {
+                        name: data.name,
+                        room: data.room,
+                        updatedAt: Date.now()
+                    });
+                } else {
+                    typingUsers.delete(data.uid);
+                }
+                renderTypingIndicator();
+                if (broadcastChannel) broadcastChannel.postMessage(data);
+                if (p2pIsHost) broadcastP2P(data, fromPeerId);
+            } else if (data.type === 'PRESENCE_PING' || data.type === 'PRESENCE_JOIN') {
+                updateOnlineMember(
+                    data.uid,
+                    data.name,
+                    data.color,
+                    data.room,
+                    data.type === 'PRESENCE_JOIN',
+                    data.status || ''
+                );
+                if (broadcastChannel) broadcastChannel.postMessage(data);
+                if (p2pIsHost) broadcastP2P(data, fromPeerId);
+            } else if (data.type === 'PRESENCE_LEAVE') {
+                removeOnlineMember(data.uid, true);
+                if (broadcastChannel) broadcastChannel.postMessage(data);
+                if (p2pIsHost) broadcastP2P(data, fromPeerId);
+            } else if (data.type === 'SYNC_STATE' && Array.isArray(data.messages)) {
+                const existingIds = new Set(allMessages.map((m) => m.id));
+                const newlySynced = [];
+                data.messages.forEach((rawMsg) => {
+                    if (rawMsg && rawMsg.id && !existingIds.has(rawMsg.id)) {
+                        const incoming = deserializeMessageFromP2P(rawMsg);
+                        existingIds.add(incoming.id);
+                        allMessages.push(incoming);
+                        newlySynced.push(incoming);
+                    }
+                });
+                if (newlySynced.length > 0) {
+                    renderMessages(false);
+                    markCurrentRoomMessagesAsRead();
+                    if (broadcastChannel) broadcastChannel.postMessage({ type: 'SYNC_STATE', messages: newlySynced });
+                    if (p2pIsHost) broadcastP2P({ type: 'SYNC_STATE', messages: newlySynced }, fromPeerId);
+                    showToast(`他の端末から ${newlySynced.length}件の履歴が自動復元されました`, 'success');
+                }
+            }
+        }
+
+        function cleanupP2P() {
+            if (p2pReconnectTimer) {
+                clearTimeout(p2pReconnectTimer);
+                p2pReconnectTimer = null;
+            }
+            p2pIsHost = false;
+            p2pHostConn = null;
+            p2pGuestConns.clear();
+            if (peerInstance) {
+                try {
+                    peerInstance.destroy();
+                } catch (e) {}
+                peerInstance = null;
+            }
+        }
+
+        function connectP2PRoom(roomId) {
+            if (isCloudMode || typeof window.Peer === 'undefined') return;
+            cleanupP2P();
+            p2pConnectedRoom = roomId;
+            const hostId = roomIdToPeerHostId(roomId);
+
+            const hostPeer = new window.Peer(hostId, { debug: 0 });
+            peerInstance = hostPeer;
+
+            hostPeer.on('open', () => {
+                p2pIsHost = true;
+                updateP2PStatusUI();
+            });
+
+            hostPeer.on('connection', (conn) => {
+                conn.on('open', async () => {
+                    p2pGuestConns.set(conn.peer, conn);
+                    updateP2PStatusUI();
+                    broadcastPresence('PRESENCE_PING');
+                    const syncable = allMessages.filter((m) => m.type !== 'system');
+                    if (syncable.length > 0) {
+                        const serializedList = [];
+                        for (const m of syncable) {
+                            serializedList.push(await serializeMessageForP2P(m));
+                        }
+                        try {
+                            conn.send({ type: 'SYNC_STATE', messages: serializedList });
+                        } catch (e) {}
+                    }
+                });
+
+                conn.on('data', (data) => {
+                    handleIncomingP2PPayload(data, conn.peer);
+                });
+
+                conn.on('close', () => {
+                    p2pGuestConns.delete(conn.peer);
+                    updateP2PStatusUI();
+                });
+
+                conn.on('error', () => {
+                    p2pGuestConns.delete(conn.peer);
+                    updateP2PStatusUI();
+                });
+            });
+
+            hostPeer.on('error', (err) => {
+                if (err && err.type === 'unavailable-id') {
+                    try {
+                        hostPeer.destroy();
+                    } catch (e) {}
+                    const guestPeer = new window.Peer(undefined, { debug: 0 });
+                    peerInstance = guestPeer;
+                    p2pIsHost = false;
+
+                    guestPeer.on('open', () => {
+                        const conn = guestPeer.connect(hostId, { reliable: true });
+                        p2pHostConn = conn;
+
+                        conn.on('open', async () => {
+                            updateP2PStatusUI();
+                            broadcastPresence('PRESENCE_JOIN');
+                            const syncable = allMessages.filter((m) => m.type !== 'system');
+                            if (syncable.length > 0) {
+                                const serializedList = [];
+                                for (const m of syncable) {
+                                    serializedList.push(await serializeMessageForP2P(m));
+                                }
+                                try {
+                                    conn.send({ type: 'SYNC_STATE', messages: serializedList });
+                                } catch (e) {}
+                            }
+                        });
+
+                        conn.on('data', (data) => {
+                            handleIncomingP2PPayload(data, hostId);
+                        });
+
+                        conn.on('close', () => {
+                            p2pHostConn = null;
+                            updateP2PStatusUI();
+                            const delay = 400 + Math.floor(Math.random() * 1000);
+                            p2pReconnectTimer = setTimeout(() => {
+                                if (p2pConnectedRoom === roomId) {
+                                    connectP2PRoom(roomId);
+                                }
+                            }, delay);
+                        });
+
+                        conn.on('error', () => {
+                            p2pHostConn = null;
+                            updateP2PStatusUI();
+                        });
+                    });
+
+                    guestPeer.on('error', () => {
+                        updateP2PStatusUI();
+                    });
+                } else {
+                    updateP2PStatusUI();
+                }
+            });
+        }
+
+        // ==========================================
+        // 初期化（クラウドモード / ローカルライブ同期モード）
+        // ==========================================
+        function setupLocalRealtimeMode() {
+            isCloudMode = false;
+            statusDot.className = 'w-2 h-2 rounded-full bg-emerald-500';
+            statusText.textContent = 'オンライン（ライブ同期）';
+
+            if ('BroadcastChannel' in window) {
+                broadcastChannel = new BroadcastChannel('syncchat_live_channel_v2');
+                broadcastChannel.onmessage = (event) => {
+                    const data = event.data;
+                    if (!data || !data.type) return;
+
+                    if (data.type === 'NEW_MESSAGE' && data.message) {
+                        handleIncomingNewMessage(data.message, true);
+                    } else if (data.type === 'UPDATE_REACTION') {
+                        const target = allMessages.find((m) => m.id === data.msgId);
+                        if (target) {
+                            target.reactions = data.reactions;
+                            renderMessages(false);
+                        }
+                    } else if (data.type === 'UPDATE_MESSAGE') {
+                        const target = allMessages.find((m) => m.id === data.msgId);
+                        if (target) {
+                            Object.assign(target, data.patch);
+                            renderMessages(false);
+                        }
+                    } else if (data.type === 'DELETE_MESSAGE') {
+                        allMessages = allMessages.filter((m) => m.id !== data.msgId);
+                        renderMessages(false);
+                    } else if (data.type === 'READ_RECEIPT' && Array.isArray(data.msgIds)) {
+                        data.msgIds.forEach((id) => {
+                            const target = allMessages.find((m) => m.id === id);
+                            if (target) {
+                                if (!Array.isArray(target.readBy)) target.readBy = [];
+                                if (!target.readBy.includes(data.readerId)) {
+                                    target.readBy.push(data.readerId);
+                                }
+                            }
+                        });
+                        renderMessages(false);
+                    } else if (data.type === 'TYPING_STATUS') {
+                        if (data.isTyping) {
+                            typingUsers.set(data.uid, { name: data.name, room: data.room, updatedAt: Date.now() });
+                        } else {
+                            typingUsers.delete(data.uid);
+                        }
+                        renderTypingIndicator();
+                    } else if (data.type === 'PRESENCE_PING' || data.type === 'PRESENCE_JOIN') {
+                        updateOnlineMember(
+                            data.uid,
+                            data.name,
+                            data.color,
+                            data.room,
+                            data.type === 'PRESENCE_JOIN',
+                            data.status || ''
+                        );
+                    } else if (data.type === 'PRESENCE_LEAVE') {
+                        removeOnlineMember(data.uid, true);
+                    } else if (data.type === 'REQUEST_SYNC') {
+                        const syncable = allMessages.filter((m) => m.type !== 'system');
+                        if (syncable.length > 0) {
+                            broadcastChannel.postMessage({ type: 'SYNC_STATE', messages: syncable });
+                        }
+                        broadcastPresence('PRESENCE_PING');
+                    } else if (data.type === 'SYNC_STATE' && Array.isArray(data.messages)) {
+                        const existingIds = new Set(allMessages.map((m) => m.id));
+                        let added = 0;
+                        data.messages.forEach((m) => {
+                            if (m && m.id && !existingIds.has(m.id)) {
+                                existingIds.add(m.id);
+                                allMessages.push(m);
+                                added++;
+                            }
+                        });
+                        if (added > 0) {
+                            renderMessages(false);
+                            markCurrentRoomMessagesAsRead();
+                        }
+                    }
+                };
+                broadcastChannel.postMessage({ type: 'REQUEST_SYNC' });
+            }
+
+            connectP2PRoom(currentRoomId);
+            broadcastPresence('PRESENCE_JOIN');
+            renderMessages(true);
+        }
+
+        async function initChatSystem() {
+            loadPreferences();
+            await loadOrInitAccount();
+            updateProfileUI();
+            renderRoomList();
+            renderOnlineMembers();
+
+            const rawConfig = typeof __firebase_config !== 'undefined' ? __firebase_config : null;
+            let firebaseConfig = null;
+            if (rawConfig) {
+                try {
+                    firebaseConfig = typeof rawConfig === 'string' ? JSON.parse(rawConfig) : rawConfig;
+                } catch (e) {}
+            }
+
+            if (firebaseConfig && firebaseConfig.apiKey) {
+                try {
+                    app = initializeApp(firebaseConfig);
+                    auth = getAuth(app);
+                    db = getFirestore(app);
+
+                    if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                        await signInWithCustomToken(auth, __initial_auth_token);
+                    } else {
+                        await signInAnonymously(auth);
+                    }
+
+                    onAuthStateChanged(auth, async (user) => {
+                        if (!user) return;
+                        currentUser = user;
+                        isCloudMode = true;
+                        statusDot.className = 'w-2 h-2 rounded-full bg-emerald-500';
+                        statusText.textContent = 'オンライン（クラウド同期）';
+
+                        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+                        try {
+                            const profileRef = doc(db, 'artifacts', appId, 'users', currentUser.uid, 'profile', 'main');
+                            const snap = await getDoc(profileRef);
+                            if (snap.exists()) {
+                                const data = snap.data();
+                                if (data.name) userProfile.name = data.name;
+                                if (data.color) userProfile.color = data.color;
+                                if (typeof data.status === 'string') userProfile.status = data.status;
+                                updateProfileUI();
+                                await saveSessionAccount();
+                            } else {
+                                await persistUserProfile();
+                            }
+                        } catch (e) {}
+
+                        const messagesCol = collection(db, 'artifacts', appId, 'public', 'data', 'messages');
+                        onSnapshot(
+                            messagesCol,
+                            (snapshot) => {
+                                const prevIds = new Set(allMessages.map((m) => m.id));
+                                const nextList = [];
+                                snapshot.forEach((docSnap) => {
+                                    nextList.push({ id: docSnap.id, ...docSnap.data() });
+                                });
+                                allMessages = nextList;
+                                renderMessages(false);
+                                markCurrentRoomMessagesAsRead();
+                                nextList.forEach((m) => {
+                                    if (!prevIds.has(m.id) && m.senderId !== userProfile.uid) {
+                                        const isMentioned =
+                                            userProfile.name && (m.text || '').includes(`@${userProfile.name}`);
+                                        playNotificationSound(isMentioned);
+                                    }
+                                });
+                            },
+                            () => {
+                                setupLocalRealtimeMode();
+                            }
+                        );
+
+                        const presenceCol = collection(db, 'artifacts', appId, 'public', 'data', 'presence');
+                        onSnapshot(
+                            presenceCol,
+                            (snapshot) => {
+                                const now = Date.now();
+                                snapshot.forEach((docSnap) => {
+                                    const d = docSnap.data();
+                                    if (!d || !d.uid || d.uid === userProfile.uid) return;
+                                    if (d.online && now - (d.updatedAt || 0) < 15000) {
+                                        updateOnlineMember(d.uid, d.name, d.color, d.room, false, d.status || '');
+                                    } else {
+                                        removeOnlineMember(d.uid, false);
+                                    }
+                                });
+                            },
+                            () => {}
+                        );
+                        broadcastPresence('PRESENCE_JOIN');
+                    });
+                } catch (err) {
+                    setupLocalRealtimeMode();
+                }
+            } else {
+                setupLocalRealtimeMode();
+            }
+
+            setInterval(() => {
+                broadcastPresence('PRESENCE_PING');
+                renderTypingIndicator();
+                renderOnlineMembers();
+            }, 4000);
+        }
+
+        // ==========================================
+        // メッセージ送信・編集・削除・リアクション・投票
+        // ==========================================
+        async function persistUserProfile() {
+            await saveSessionAccount();
+            if (!isCloudMode || !db || !currentUser) return;
+            try {
+                const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+                const profileRef = doc(db, 'artifacts', appId, 'users', currentUser.uid, 'profile', 'main');
+                await setDoc(
+                    profileRef,
+                    {
+                        name: userProfile.name,
+                        color: userProfile.color,
+                        status: userProfile.status || '',
+                        updatedAt: Date.now()
+                    },
+                    { merge: true }
+                );
+            } catch (e) {}
+        }
+
+        async function sendMessage(text, fileObj = null, pollObj = null) {
+            const trimmed = (text || '').trim();
+            if (!trimmed && !fileObj && !pollObj) return;
+
+            const msgId = 'm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+            const newMsg = {
+                id: msgId,
+                text: trimmed,
+                senderId: userProfile.uid,
+                senderName: userProfile.name,
+                senderColor: userProfile.color,
+                room: currentRoomId,
+                createdAt: Date.now(),
+                reactions: {},
+                readBy: [userProfile.uid],
+                replyTo: replyingTo ? { ...replyingTo } : null,
+                pinned: false,
+                edited: false,
+                poll: pollObj || null,
+                file: fileObj
+            };
+
+            replyingTo = null;
+            replyPreviewBar.classList.add('hidden');
+            sendTypingSignal(false);
+
+            if (isCloudMode && db) {
+                try {
+                    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+                    const cloudDoc = {
+                        ...newMsg,
+                        file: fileObj
+                            ? { name: fileObj.name, size: fileObj.size, type: fileObj.type, url: fileObj.url || '' }
+                            : null
+                    };
+                    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'messages', msgId), cloudDoc);
+                } catch (err) {
+                    showToast('クラウド送信に失敗しました（データサイズ上限を超えている可能性があります）', 'error');
+                }
+            } else {
+                allMessages.push(newMsg);
+                renderMessages(true);
+                if (broadcastChannel) {
+                    try {
+                        broadcastChannel.postMessage({ type: 'NEW_MESSAGE', message: newMsg });
+                    } catch (e) {}
+                }
+                broadcastP2P({ type: 'NEW_MESSAGE', message: newMsg });
+            }
+        }
+
+        async function toggleReaction(msgId, emoji) {
+            const target = allMessages.find((m) => m.id === msgId);
+            if (!target) return;
+
+            const nextReactions = { ...(target.reactions || {}) };
+            const currentUsers = Array.isArray(nextReactions[emoji]) ? [...nextReactions[emoji]] : [];
+            const idx = currentUsers.indexOf(userProfile.uid);
+            if (idx >= 0) {
+                currentUsers.splice(idx, 1);
+            } else {
+                currentUsers.push(userProfile.uid);
+            }
+            if (currentUsers.length > 0) {
+                nextReactions[emoji] = currentUsers;
+            } else {
+                delete nextReactions[emoji];
+            }
+
+            target.reactions = nextReactions;
+            renderMessages(false);
+
+            if (isCloudMode && db) {
+                try {
+                    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+                    await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'messages', msgId), {
+                        reactions: nextReactions
+                    });
+                } catch (e) {}
+            } else {
+                const payload = { type: 'UPDATE_REACTION', msgId, reactions: nextReactions };
+                if (broadcastChannel) broadcastChannel.postMessage(payload);
+                broadcastP2P(payload);
+            }
+        }
+
+        async function toggleVoteOption(msgId, optionIdx) {
+            const target = allMessages.find((m) => m.id === msgId);
+            if (!target || !target.poll || !Array.isArray(target.poll.options)) return;
+
+            const pollCopy = JSON.parse(JSON.stringify(target.poll));
+            const opt = pollCopy.options[optionIdx];
+            if (!opt) return;
+            if (!Array.isArray(opt.voters)) opt.voters = [];
+
+            const alreadyVoted = opt.voters.includes(userProfile.uid);
+            if (!pollCopy.multiple) {
+                pollCopy.options.forEach((o) => {
+                    if (Array.isArray(o.voters)) {
+                        o.voters = o.voters.filter((u) => u !== userProfile.uid);
+                    }
+                });
+            }
+            if (!alreadyVoted) {
+                opt.voters.push(userProfile.uid);
+            } else if (pollCopy.multiple) {
+                opt.voters = opt.voters.filter((u) => u !== userProfile.uid);
+            }
+
+            target.poll = pollCopy;
+            renderMessages(false);
+
+            if (isCloudMode && db) {
+                try {
+                    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+                    await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'messages', msgId), {
+                        poll: pollCopy
+                    });
+                } catch (e) {}
+            } else {
+                const payload = { type: 'UPDATE_MESSAGE', msgId, patch: { poll: pollCopy } };
+                if (broadcastChannel) broadcastChannel.postMessage(payload);
+                broadcastP2P(payload);
+            }
+        }
+
+        async function togglePinMessage(msgId) {
+            const target = allMessages.find((m) => m.id === msgId);
+            if (!target) return;
+            const nextPinned = !target.pinned;
+            target.pinned = nextPinned;
+            renderMessages(false);
+
+            if (isCloudMode && db) {
+                try {
+                    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+                    await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'messages', msgId), {
+                        pinned: nextPinned
+                    });
+                } catch (e) {}
+            } else {
+                const payload = { type: 'UPDATE_MESSAGE', msgId, patch: { pinned: nextPinned } };
+                if (broadcastChannel) broadcastChannel.postMessage(payload);
+                broadcastP2P(payload);
+            }
+            showToast(nextPinned ? 'メッセージをピン留めしました' : 'ピン留めを解除しました', 'info');
+        }
+
+        async function saveEditedMessage(msgId, newText) {
+            const trimmed = (newText || '').trim();
+            if (!trimmed) {
+                showToast('メッセージを入力してください', 'error');
+                return;
+            }
+            const target = allMessages.find((m) => m.id === msgId);
+            if (!target) return;
+            target.text = trimmed;
+            target.edited = true;
+            editingMsgId = null;
+            renderMessages(false);
+
+            if (isCloudMode && db) {
+                try {
+                    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+                    await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'messages', msgId), {
+                        text: trimmed,
+                        edited: true
+                    });
+                } catch (e) {}
+            } else {
+                const payload = { type: 'UPDATE_MESSAGE', msgId, patch: { text: trimmed, edited: true } };
+                if (broadcastChannel) broadcastChannel.postMessage(payload);
+                broadcastP2P(payload);
+            }
+            showToast('メッセージを編集しました', 'success');
+        }
+
+        async function deleteMessageById(msgId) {
+            allMessages = allMessages.filter((m) => m.id !== msgId);
+            renderMessages(false);
+
+            if (isCloudMode && db) {
+                try {
+                    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+                    await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'messages', msgId));
+                } catch (e) {}
+            } else {
+                const payload = { type: 'DELETE_MESSAGE', msgId };
+                if (broadcastChannel) broadcastChannel.postMessage(payload);
+                broadcastP2P(payload);
+            }
+            showToast('メッセージを削除しました', 'info');
+        }
+
+        // ==========================================
+        // 会話ログの保存（JSONエクスポート）・復元（インポート）
+        // ==========================================
+        function blobToDataURL(blob) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = reject;
+                reader.readAsDataURL(blob);
+            });
+        }
+
+        function dataURLToBlob(dataUrl) {
+            const parts = dataUrl.split(',');
+            const mimeMatch = parts[0].match(/:(.*?);/);
+            const mime = mimeMatch ? mimeMatch[1] : 'application/octet-stream';
+            const binStr = atob(parts[1]);
+            const len = binStr.length;
+            const arr = new Uint8Array(len);
+            for (let i = 0; i < len; i++) {
+                arr[i] = binStr.charCodeAt(i);
+            }
+            return new Blob([arr], { type: mime });
+        }
+
+        async function exportChatLogs() {
+            const exportable = allMessages.filter((m) => m.type !== 'system');
+            if (exportable.length === 0) {
+                showToast('保存するメッセージがまだありません', 'info');
+                return;
+            }
+
+            const serialized = [];
+            for (const m of exportable) {
+                const copy = {
+                    id: m.id,
+                    text: m.text || '',
+                    senderId: m.senderId || '',
+                    senderName: m.senderName || 'ゲスト',
+                    senderColor: m.senderColor || '#4f46e5',
+                    room: m.room || 'general',
+                    createdAt: m.createdAt || Date.now(),
+                    reactions: m.reactions || {},
+                    readBy: Array.isArray(m.readBy) ? m.readBy : [],
+                    replyTo: m.replyTo || null,
+                    pinned: Boolean(m.pinned),
+                    edited: Boolean(m.edited),
+                    poll: m.poll || null
+                };
+                if (m.file && m.file.blob && m.file.blob.size <= MAX_EXPORT_FILE_SIZE) {
+                    try {
+                        const dataUrl = await blobToDataURL(m.file.blob);
+                        copy.file = {
+                            name: m.file.name,
+                            size: m.file.size,
+                            type: m.file.type,
+                            dataUrl
+                        };
+                    } catch (e) {}
+                } else if (m.file) {
+                    copy.file = {
+                        name: m.file.name,
+                        size: m.file.size,
+                        type: m.file.type
+                    };
+                }
+                serialized.push(copy);
+            }
+
+            const payload = {
+                app: 'SyncChat',
+                version: 2,
+                exportedAt: new Date().toISOString(),
+                messages: serialized
+            };
+
+            const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            const dateStr = new Date().toISOString().slice(0, 10);
+            a.href = url;
+            a.download = `SyncChat_ログ_${dateStr}.json`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            showToast(`${serialized.length}件の会話ログを保存しました`, 'success');
+        }
+
+        async function importChatLogs(file) {
+            if (!file) return;
+            try {
+                const text = await file.text();
+                const parsed = JSON.parse(text);
+                const list = Array.isArray(parsed) ? parsed : parsed.messages;
+                if (!Array.isArray(list)) {
+                    showToast('有効な会話ログファイルではありません', 'error');
+                    return;
+                }
+
+                const existingIds = new Set(allMessages.map((m) => m.id));
+                const newlyAdded = [];
+
+                for (const raw of list) {
+                    if (!raw || !raw.id || existingIds.has(raw.id)) continue;
+                    const msg = { ...raw };
+                    if (msg.file && msg.file.dataUrl) {
+                        try {
+                            const blob = dataURLToBlob(msg.file.dataUrl);
+                            msg.file = {
+                                name: msg.file.name || '復元ファイル',
+                                size: msg.file.size || blob.size,
+                                type: msg.file.type || blob.type,
+                                blob,
+                                url: URL.createObjectURL(blob)
+                            };
+                        } catch (e) {
+                            delete msg.file.dataUrl;
+                        }
+                    }
+                    existingIds.add(msg.id);
+                    allMessages.push(msg);
+                    newlyAdded.push(msg);
+
+                    if (msg.room && msg.room.startsWith('secret-') && !visitedSecretRooms.includes(msg.room)) {
+                        visitedSecretRooms.push(msg.room);
+                    }
+                }
+
+                if (newlyAdded.length === 0) {
+                    showToast('新しく復元するメッセージはありませんでした（すでに読み込み済みです）', 'info');
+                    return;
+                }
+
+                renderRoomList();
+                renderMessages(true);
+                markCurrentRoomMessagesAsRead();
+
+                if (isCloudMode && db) {
+                    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+                    for (const m of newlyAdded) {
+                        try {
+                            const cloudDoc = {
+                                ...m,
+                                file: m.file ? { name: m.file.name, size: m.file.size, type: m.file.type, url: '' } : null
+                            };
+                            await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'messages', m.id), cloudDoc);
+                        } catch (e) {}
+                    }
+                } else {
+                    if (broadcastChannel) {
+                        broadcastChannel.postMessage({ type: 'SYNC_STATE', messages: newlyAdded });
+                    }
+                    broadcastP2P({ type: 'SYNC_STATE', messages: newlyAdded });
+                }
+
+                showToast(`${newlyAdded.length}件のメッセージを復元し、接続中の端末へ同期しました`, 'success');
+            } catch (err) {
+                showToast('ログファイルの読み込みに失敗しました', 'error');
+            }
+        }
+
+        // ==========================================
+        // ファイル添付処理
+        // ==========================================
+        function handleFileSelect(file) {
+            if (!file) return;
+            if (file.size > MAX_FILE_SIZE) {
+                showToast('ファイルサイズは100MB以下にしてください', 'error');
+                return;
+            }
+            if (pendingFile && pendingFile.url) {
+                try {
+                    URL.revokeObjectURL(pendingFile.url);
+                } catch (e) {}
+            }
+            const url = URL.createObjectURL(file);
+            pendingFile = {
+                name: file.name,
+                size: file.size,
+                type: file.type || 'application/octet-stream',
+                blob: file,
+                url
+            };
+
+            filePreviewName.textContent = file.name;
+            filePreviewSize.textContent = formatFileSize(file.size);
+            if (file.type.startsWith('image/')) {
+                filePreviewIcon.innerHTML = '<i class="fa-regular fa-image"></i>';
+            } else if (file.type.startsWith('video/')) {
+                filePreviewIcon.innerHTML = '<i class="fa-solid fa-film"></i>';
+            } else if (file.type.startsWith('audio/')) {
+                filePreviewIcon.innerHTML = '<i class="fa-solid fa-music"></i>';
+            } else {
+                filePreviewIcon.innerHTML = '<i class="fa-solid fa-file"></i>';
+            }
+            filePreviewBar.classList.remove('hidden');
+        }
+
+        function clearPendingFile() {
+            pendingFile = null;
+            fileInput.value = '';
+            filePreviewBar.classList.add('hidden');
+        }
+
+        // ==========================================
+        // モーダル操作（プロフィール・投票・お絵描き・ボイス・絵文字・招待QR）
+        // ==========================================
+        function openMobileSidebar() {
+            sidebar.classList.remove('-translate-x-full');
+            sidebarBackdrop.classList.remove('hidden');
+        }
+
+        function closeMobileSidebar() {
+            sidebar.classList.add('-translate-x-full');
+            sidebarBackdrop.classList.add('hidden');
+        }
+
+        function renderColorPicker() {
+            colorPickerGrid.innerHTML = '';
+            AVATAR_COLORS.forEach((col) => {
+                const isSelected = selectedColor === col;
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = `w-8 h-8 rounded-full transition flex items-center justify-center ${
+                    isSelected ? 'ring-2 ring-offset-2 ring-indigo-500 scale-110' : 'hover:scale-105'
+                }`;
+                btn.style.backgroundColor = col;
+                btn.innerHTML = isSelected ? '<i class="fa-solid fa-check text-white text-xs"></i>' : '';
+                btn.addEventListener('click', () => {
+                    selectedColor = col;
+                    renderColorPicker();
+                });
+                colorPickerGrid.appendChild(btn);
+            });
+        }
+
+        function renderStatusPresets() {
+            if (!statusPresetGrid) return;
+            statusPresetGrid.innerHTML = '';
+            STATUS_PRESETS.forEach((preset) => {
+                const label = preset || 'なし';
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className =
+                    'px-2.5 py-1 rounded-full text-[11px] font-medium bg-slate-100 dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition';
+                btn.textContent = label;
+                btn.addEventListener('click', () => {
+                    profileStatusInput.value = preset;
+                });
+                statusPresetGrid.appendChild(btn);
+            });
+        }
+
+        function openProfileModal() {
+            profileNameInput.value = userProfile.name || '';
+            profileStatusInput.value = userProfile.status || '';
+            selectedColor = userProfile.color || AVATAR_COLORS[0];
+            renderStatusPresets();
+            renderColorPicker();
+            profileModal.classList.remove('hidden');
+            profileModal.classList.add('flex');
+            profileNameInput.focus();
+        }
+
+        function closeProfileModal() {
+            profileModal.classList.add('hidden');
+            profileModal.classList.remove('flex');
+        }
+
+        async function handleSaveProfile(e) {
+            e.preventDefault();
+            const nextName = profileNameInput.value.trim();
+            if (!nextName) {
+                showToast('ニックネームを入力してください', 'error');
+                return;
+            }
+            userProfile.name = nextName;
+            userProfile.status = (profileStatusInput.value || '').trim();
+            userProfile.color = selectedColor;
+            updateProfileUI();
+            await persistUserProfile();
+            broadcastPresence('PRESENCE_PING');
+            closeProfileModal();
+            showToast('プロフィールを保存しました', 'success');
+        }
+
+        // 投票作成モーダル
+        function addPollOptionInput(placeholderText = '') {
+            const count = pollOptionsContainer.querySelectorAll('input').length;
+            if (count >= 6) {
+                showToast('選択肢は最大6個までです', 'info');
+                return;
+            }
+            const row = document.createElement('div');
+            row.className = 'flex items-center gap-2';
+            row.innerHTML = `
+                <input
+                    type="text"
+                    maxlength="40"
+                    placeholder="${escapeHtml(placeholderText || `選択肢 ${count + 1}`)}"
+                    class="flex-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 focus:border-indigo-500 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white outline-none"
+                >
+                ${
+                    count >= 2
+                        ? '<button type="button" class="js-remove-poll-opt p-1.5 text-slate-400 hover:text-rose-500 rounded-lg"><i class="fa-solid fa-xmark text-xs"></i></button>'
+                        : ''
+                }
+            `;
+            pollOptionsContainer.appendChild(row);
+        }
+
+        function openPollModal() {
+            pollQuestionInput.value = '';
+            pollMultipleCheckbox.checked = false;
+            pollOptionsContainer.innerHTML = '';
+            addPollOptionInput('選択肢 1');
+            addPollOptionInput('選択肢 2');
+            pollModal.classList.remove('hidden');
+            pollModal.classList.add('flex');
+            pollQuestionInput.focus();
+        }
+
+        function closePollModal() {
+            pollModal.classList.add('hidden');
+            pollModal.classList.remove('flex');
+        }
+
+        // お絵描きメモモーダル
+        let drawCtx = null;
+        let isDrawing = false;
+        let currentDrawColor = DRAW_COLORS[0];
+        let currentDrawSize = 3;
+        let drawHistory = [];
+
+        function initDrawCanvas() {
+            if (!drawCanvas) return;
+            drawCtx = drawCanvas.getContext('2d');
+            drawCtx.lineCap = 'round';
+            drawCtx.lineJoin = 'round';
+            clearDrawCanvas(false);
+        }
+
+        function saveDrawSnapshot() {
+            if (!drawCtx || !drawCanvas) return;
+            try {
+                drawHistory.push(drawCtx.getImageData(0, 0, drawCanvas.width, drawCanvas.height));
+                if (drawHistory.length > 20) drawHistory.shift();
+            } catch (e) {}
+        }
+
+        function clearDrawCanvas(keepHistory = true) {
+            if (!drawCtx || !drawCanvas) return;
+            if (keepHistory) saveDrawSnapshot();
+            drawCtx.fillStyle = '#ffffff';
+            drawCtx.fillRect(0, 0, drawCanvas.width, drawCanvas.height);
+        }
+
+        function renderDrawColors() {
+            drawColorsBar.innerHTML = '';
+            DRAW_COLORS.forEach((col) => {
+                const isSelected = currentDrawColor === col;
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = `w-6 h-6 rounded-full border transition ${
+                    isSelected ? 'ring-2 ring-indigo-500 scale-110 border-white' : 'border-slate-300 dark:border-slate-600'
+                }`;
+                btn.style.backgroundColor = col;
+                btn.title = col === '#ffffff' ? '消しゴム（白）' : col;
+                btn.addEventListener('click', () => {
+                    currentDrawColor = col;
+                    renderDrawColors();
+                });
+                drawColorsBar.appendChild(btn);
+            });
+        }
+
+        function getCanvasCoords(e) {
+            const rect = drawCanvas.getBoundingClientRect();
+            const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+            const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+            return {
+                x: ((clientX - rect.left) / rect.width) * drawCanvas.width,
+                y: ((clientY - rect.top) / rect.height) * drawCanvas.height
+            };
+        }
+
+        function openDrawModal() {
+            if (!drawCtx) initDrawCanvas();
+            drawHistory = [];
+            clearDrawCanvas(false);
+            renderDrawColors();
+            drawModal.classList.remove('hidden');
+            drawModal.classList.add('flex');
+        }
+
+        function closeDrawModal() {
+            drawModal.classList.add('hidden');
+            drawModal.classList.remove('flex');
+        }
+
+        async function sendDrawingImage() {
+            if (!drawCanvas) return;
+            drawCanvas.toBlob(async (blob) => {
+                if (!blob) {
+                    showToast('イラストの作成に失敗しました', 'error');
+                    return;
+                }
+                const fileName = `お絵描きメモ_${formatTime(Date.now()).replace(':', '')}.png`;
+                const fileObj = new File([blob], fileName, { type: 'image/png' });
+                handleFileSelect(fileObj);
+                closeDrawModal();
+                await chatForm.requestSubmit();
+            }, 'image/png');
+        }
+
+        // ボイスメッセージ録音
+        let mediaRecorder = null;
+        let voiceChunks = [];
+        let recordedVoiceBlob = null;
+        let recordedVoiceUrl = '';
+        let voiceTimerInterval = null;
+        let voiceSeconds = 0;
+
+        function resetVoiceRecorderUI() {
+            if (voiceTimerInterval) {
+                clearInterval(voiceTimerInterval);
+                voiceTimerInterval = null;
+            }
+            voiceSeconds = 0;
+            voiceTimer.textContent = '00:00';
+            voiceStatusBadge.textContent = 'ボタンを押して録音を開始（最大60秒）';
+            voiceStatusBadge.className = 'text-xs font-semibold text-slate-500 dark:text-slate-400';
+            voiceRecordBtn.classList.remove('hidden');
+            voiceRecordBtn.innerHTML = '<i class="fa-solid fa-circle"></i><span>録音スタート</span>';
+            voiceStopBtn.classList.add('hidden');
+            voicePreviewBox.classList.add('hidden');
+            sendVoiceBtn.disabled = true;
+            if (recordedVoiceUrl) {
+                try {
+                    URL.revokeObjectURL(recordedVoiceUrl);
+                } catch (e) {}
+                recordedVoiceUrl = '';
+            }
+            recordedVoiceBlob = null;
+        }
+
+        function openVoiceModal() {
+            resetVoiceRecorderUI();
+            voiceModal.classList.remove('hidden');
+            voiceModal.classList.add('flex');
+        }
+
+        function closeVoiceModal() {
+            if (mediaRecorder && mediaRecorder.state === 'recording') {
+                try {
+                    mediaRecorder.stop();
+                } catch (e) {}
+            }
+            resetVoiceRecorderUI();
+            voiceModal.classList.add('hidden');
+            voiceModal.classList.remove('flex');
+        }
+
+        async function startVoiceRecording() {
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                showToast('このブラウザはマイク録音に対応していません', 'error');
+                return;
+            }
+            try {
+                resetVoiceRecorderUI();
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                voiceChunks = [];
+                mediaRecorder = new MediaRecorder(stream);
+
+                mediaRecorder.ondataavailable = (e) => {
+                    if (e.data && e.data.size > 0) {
+                        voiceChunks.push(e.data);
+                    }
+                };
+
+                mediaRecorder.onstop = () => {
+                    stream.getTracks().forEach((t) => t.stop());
+                    if (voiceTimerInterval) {
+                        clearInterval(voiceTimerInterval);
+                        voiceTimerInterval = null;
+                    }
+                    const mime = mediaRecorder.mimeType || 'audio/webm';
+                    recordedVoiceBlob = new Blob(voiceChunks, { type: mime });
+                    recordedVoiceUrl = URL.createObjectURL(recordedVoiceBlob);
+                    voicePreviewAudio.src = recordedVoiceUrl;
+                    voicePreviewBox.classList.remove('hidden');
+                    voiceRecordBtn.classList.remove('hidden');
+                    voiceRecordBtn.innerHTML = '<i class="fa-solid fa-rotate-right"></i><span>撮り直す</span>';
+                    voiceStopBtn.classList.add('hidden');
+                    voiceStatusBadge.textContent = '録音完了！プレビューを確認して送信できます';
+                    voiceStatusBadge.className = 'text-xs font-semibold text-emerald-600 dark:text-emerald-400';
+                    sendVoiceBtn.disabled = false;
+                };
+
+                mediaRecorder.start();
+                voiceRecordBtn.classList.add('hidden');
+                voiceStopBtn.classList.remove('hidden');
+                voiceStatusBadge.textContent = '● 録音中...';
+                voiceStatusBadge.className = 'text-xs font-bold text-rose-600 animate-pulse';
+
+                voiceTimerInterval = setInterval(() => {
+                    voiceSeconds++;
+                    const mm = String(Math.floor(voiceSeconds / 60)).padStart(2, '0');
+                    const ss = String(voiceSeconds % 60).padStart(2, '0');
+                    voiceTimer.textContent = `${mm}:${ss}`;
+                    if (voiceSeconds >= 60 && mediaRecorder && mediaRecorder.state === 'recording') {
+                        mediaRecorder.stop();
+                    }
+                }, 1000);
+            } catch (err) {
+                showToast('マイクの使用が許可されませんでした', 'error');
+            }
+        }
+
+        function stopVoiceRecording() {
+            if (mediaRecorder && mediaRecorder.state === 'recording') {
+                mediaRecorder.stop();
+            }
+        }
+
+        async function sendVoiceMessage() {
+            if (!recordedVoiceBlob) return;
+            const ext = (recordedVoiceBlob.type || '').includes('mp4') ? 'm4a' : 'webm';
+            const fileName = `ボイス_${formatTime(Date.now()).replace(':', '')}.${ext}`;
+            const fileObj = new File([recordedVoiceBlob], fileName, {
+                type: recordedVoiceBlob.type || 'audio/webm'
+            });
+            handleFileSelect(fileObj);
+            closeVoiceModal();
+            await chatForm.requestSubmit();
+        }
+
+        // 好きな絵文字リアクションピッカー
+        function openEmojiPicker(msgId) {
+            emojiPickerTargetMsgId = msgId;
+            emojiPickerGrid.innerHTML = '';
+            EXTRA_REACTION_EMOJIS.forEach((em) => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className =
+                    'p-2 text-lg rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition flex items-center justify-center';
+                btn.textContent = em;
+                btn.addEventListener('click', () => {
+                    if (emojiPickerTargetMsgId) {
+                        toggleReaction(emojiPickerTargetMsgId, em);
+                    }
+                    closeEmojiPicker();
+                });
+                emojiPickerGrid.appendChild(btn);
+            });
+            customEmojiInput.value = '';
+            emojiPickerModal.classList.remove('hidden');
+            emojiPickerModal.classList.add('flex');
+        }
+
+        function closeEmojiPicker() {
+            emojiPickerTargetMsgId = null;
+            emojiPickerModal.classList.add('hidden');
+            emojiPickerModal.classList.remove('flex');
+        }
+
+        // 合言葉ルーム招待QRコード＆ワンタップコピー
+        function getCurrentSecretPassphrase() {
+            if (currentRoomId.startsWith('secret-')) {
+                return currentRoomId.slice('secret-'.length);
+            }
+            return secretRoomInput.value.trim();
+        }
+
+        function updateInviteButtonVisibility() {
+            const isSecret = currentRoomId.startsWith('secret-');
+            if (isSecret) {
+                headerInviteQrBtn.classList.remove('hidden');
+                headerInviteQrBtn.classList.add('inline-flex');
+                sidebarInviteQrBtn.classList.remove('hidden');
+            } else {
+                headerInviteQrBtn.classList.add('hidden');
+                headerInviteQrBtn.classList.remove('inline-flex');
+                sidebarInviteQrBtn.classList.add('hidden');
+            }
+        }
+
+        function copyTextSafe(text, successMsg) {
+            const textarea = document.createElement('textarea');
+            textarea.value = text;
+            textarea.style.position = 'fixed';
+            textarea.style.opacity = '0';
+            document.body.appendChild(textarea);
+            textarea.select();
+            try {
+                document.execCommand('copy');
+                showToast(successMsg, 'success');
+            } catch (e) {
+                showToast('コピーに失敗しました', 'error');
+            }
+            textarea.remove();
+        }
+
+        function openInviteQrModal() {
+            const pass = getCurrentSecretPassphrase();
+            if (!pass) {
+                showToast('先に合言葉ルームに入室してください', 'info');
+                return;
+            }
+            invitePassphraseText.textContent = pass;
+
+            let qrValue = pass;
+            try {
+                if (window.location && window.location.href.startsWith('http')) {
+                    const urlObj = new URL(window.location.href);
+                    urlObj.searchParams.set('room', pass);
+                    qrValue = urlObj.toString();
+                }
+            } catch (e) {}
+
+            if (typeof window.QRious !== 'undefined' && inviteQrCanvas) {
+                new window.QRious({
+                    element: inviteQrCanvas,
+                    value: qrValue,
+                    size: 180,
+                    level: 'M',
+                    background: '#ffffff',
+                    foreground: '#0f172a'
+                });
+            }
+            inviteQrModal.classList.remove('hidden');
+            inviteQrModal.classList.add('flex');
+        }
+
+        function closeInviteQrModal() {
+            inviteQrModal.classList.add('hidden');
+            inviteQrModal.classList.remove('flex');
+        }
+
+        // ==========================================
+        // イベントリスナー登録
+        // ==========================================
+        openSidebarBtn.addEventListener('click', openMobileSidebar);
+        closeSidebarBtn.addEventListener('click', closeMobileSidebar);
+        sidebarBackdrop.addEventListener('click', closeMobileSidebar);
+
+        // 合言葉ルーム入室
+        secretRoomForm.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const pass = secretRoomInput.value.trim();
+            if (!pass) {
+                showToast('合言葉を入力してください', 'error');
+                return;
+            }
+            const roomId = `secret-${pass}`;
+            if (!visitedSecretRooms.includes(roomId)) {
+                visitedSecretRooms.push(roomId);
+            }
+            switchRoom(roomId, `合言葉: ${pass}`, '同じ合言葉を知っているメンバー専用のルームです');
+            closeMobileSidebar();
+            showToast(`合言葉ルーム「${pass}」に入室しました`, 'success');
+        });
+
+        // ログ保存・復元
+        exportLogBtn.addEventListener('click', exportChatLogs);
+        importLogBtn.addEventListener('click', () => importLogInput.click());
+        importLogInput.addEventListener('change', (e) => {
+            const file = e.target.files?.[0];
+            if (file) importChatLogs(file);
+            importLogInput.value = '';
+        });
+
+        // プロフィール設定
+        openProfileBtn.addEventListener('click', openProfileModal);
+        closeProfileBtn.addEventListener('click', closeProfileModal);
+        cancelProfileBtn.addEventListener('click', closeProfileModal);
+        profileForm.addEventListener('submit', handleSaveProfile);
+
+        // 検索・通知音・ダークモード・画面クリア
+        toggleSearchBtn.addEventListener('click', () => {
+            searchBar.classList.toggle('hidden');
+            if (!searchBar.classList.contains('hidden')) {
+                searchInput.focus();
+            } else {
+                searchQuery = '';
+                searchInput.value = '';
+                renderMessages(false);
+            }
+        });
+        closeSearchBtn.addEventListener('click', () => {
+            searchBar.classList.add('hidden');
+            searchQuery = '';
+            searchInput.value = '';
+            renderMessages(false);
+        });
+        searchInput.addEventListener('input', () => {
+            searchQuery = searchInput.value;
+            renderMessages(false);
+        });
+
+        toggleSoundBtn.addEventListener('click', () => {
+            soundEnabled = !soundEnabled;
+            try {
+                localStorage.setItem('syncchat_sound_v1', String(soundEnabled));
+            } catch (e) {}
+            applyThemeAndSoundUI();
+            if (soundEnabled) playNotificationSound(false);
+            showToast(soundEnabled ? '新着通知音をONにしました' : '新着通知音をOFFにしました', 'info');
+        });
+
+        toggleThemeBtn.addEventListener('click', () => {
+            darkMode = !darkMode;
+            try {
+                localStorage.setItem('syncchat_theme_v1', darkMode ? 'dark' : 'light');
+            } catch (e) {}
+            applyThemeAndSoundUI();
+        });
+
+        clearRoomBtn.addEventListener('click', () => {
+            allMessages = allMessages.filter((m) => (m.room || 'general') !== currentRoomId);
+            renderMessages(false);
+            showToast('この画面の表示履歴をクリアしました', 'info');
+        });
+
+        // ピン留めジャンプ・解除
+        pinnedJumpBtn.addEventListener('click', () => {
+            const targetId = pinnedBanner.dataset.msgId;
+            if (!targetId) return;
+            const el = document.getElementById(`msg-${targetId}`);
+            if (el) {
+                el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                el.classList.remove('highlight-flash');
+                void el.offsetWidth;
+                el.classList.add('highlight-flash');
+            }
+        });
+        unpinBannerBtn.addEventListener('click', () => {
+            const targetId = pinnedBanner.dataset.msgId;
+            if (targetId) togglePinMessage(targetId);
+        });
+
+        // スクロール検知＆最新ボタン
+        messagesContainer.addEventListener('scroll', () => {
+            const distFromBottom =
+                messagesContainer.scrollHeight - messagesContainer.scrollTop - messagesContainer.clientHeight;
+            if (distFromBottom > 180) {
+                scrollBottomBtn.classList.remove('hidden');
+            } else {
+                scrollBottomBtn.classList.add('hidden');
+            }
+        });
+        scrollBottomBtn.addEventListener('click', () => {
+            messagesContainer.scrollTo({ top: messagesContainer.scrollHeight, behavior: 'smooth' });
+        });
+
+        // タイムライン内イベント委譲（リアクション・返信・ピン・編集・削除・投票・画像拡大・絵文字ピッカー）
+        messagesContainer.addEventListener('click', (e) => {
+            const reactionBtn = e.target.closest('.js-reaction-btn');
+            if (reactionBtn) {
+                toggleReaction(reactionBtn.dataset.msgId, reactionBtn.dataset.emoji);
+                return;
+            }
+
+            const openPickerBtn = e.target.closest('.js-open-emoji-picker');
+            if (openPickerBtn) {
+                openEmojiPicker(openPickerBtn.dataset.msgId);
+                return;
+            }
+
+            const replyBtn = e.target.closest('.js-reply-btn');
+            if (replyBtn) {
+                const target = allMessages.find((m) => m.id === replyBtn.dataset.msgId);
+                if (target) {
+                    replyingTo = {
+                        id: target.id,
+                        senderName: target.senderName || 'ゲスト',
+                        text: target.text || (target.poll ? `投票: ${target.poll.question}` : target.file?.name || '添付メッセージ')
+                    };
+                    replyPreviewSender.textContent = `${replyingTo.senderName} に返信`;
+                    replyPreviewText.textContent = replyingTo.text;
+                    replyPreviewBar.classList.remove('hidden');
+                    messageInput.focus();
+                }
+                return;
+            }
+
+            const jumpReplyBtn = e.target.closest('.js-jump-reply');
+            if (jumpReplyBtn) {
+                const el = document.getElementById(`msg-${jumpReplyBtn.dataset.targetId}`);
+                if (el) {
+                    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    el.classList.remove('highlight-flash');
+                    void el.offsetWidth;
+                    el.classList.add('highlight-flash');
+                }
+                return;
+            }
+
+            const pinBtn = e.target.closest('.js-pin-btn');
+            if (pinBtn) {
+                togglePinMessage(pinBtn.dataset.msgId);
+                return;
+            }
+
+            const editBtn = e.target.closest('.js-edit-btn');
+            if (editBtn) {
+                editingMsgId = editBtn.dataset.msgId;
+                renderMessages(false);
+                const ta = document.getElementById(`edit-textarea-${editingMsgId}`);
+                if (ta) ta.focus();
+                return;
+            }
+
+            if (e.target.closest('.js-cancel-edit')) {
+                editingMsgId = null;
+                renderMessages(false);
+                return;
+            }
+
+            const saveEditBtn = e.target.closest('.js-save-edit');
+            if (saveEditBtn) {
+                const id = saveEditBtn.dataset.msgId;
+                const ta = document.getElementById(`edit-textarea-${id}`);
+                if (ta) saveEditedMessage(id, ta.value);
+                return;
+            }
+
+            const deleteBtn = e.target.closest('.js-delete-btn');
+            if (deleteBtn) {
+                deleteMessageById(deleteBtn.dataset.msgId);
+                return;
+            }
+
+            const voteBtn = e.target.closest('.js-poll-vote-btn');
+            if (voteBtn) {
+                toggleVoteOption(voteBtn.dataset.msgId, Number(voteBtn.dataset.optionIdx));
+                return;
+            }
+
+            const ytEmbedBtn = e.target.closest('.js-yt-try-embed');
+            if (ytEmbedBtn) {
+                const vid = ytEmbedBtn.dataset.ytEmbedVid;
+                const card = ytEmbedBtn.closest('[data-yt-card]');
+                if (vid && card) {
+                    card.innerHTML = `
+                        <div class="aspect-video w-full bg-black">
+                            <iframe
+                                src="https://www.youtube-nocookie.com/embed/${escapeHtml(vid)}?rel=0"
+                                title="YouTube video player"
+                                class="w-full h-full"
+                                frameborder="0"
+                                referrerpolicy="strict-origin-when-cross-origin"
+                                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                                allowfullscreen
+                            ></iframe>
+                        </div>
+                    `;
+                }
+                return;
+            }
+
+            const previewImg = e.target.closest('.js-preview-image');
+            if (previewImg) {
+                imageModalImg.src = previewImg.dataset.url;
+                imageModalTitle.textContent = previewImg.dataset.name || 'image.png';
+                imageModalDownload.href = previewImg.dataset.url;
+                imageModalDownload.download = previewImg.dataset.name || 'image.png';
+                imageModal.classList.remove('hidden');
+                imageModal.classList.add('flex');
+            }
+        });
+
+        cancelReplyBtn.addEventListener('click', () => {
+            replyingTo = null;
+            replyPreviewBar.classList.add('hidden');
+        });
+
+        // ファイル添付・ドラッグ＆ドロップ・貼り付け
+        attachFileBtn.addEventListener('click', () => fileInput.click());
+        fileInput.addEventListener('change', (e) => {
+            const file = e.target.files?.[0];
+            if (file) handleFileSelect(file);
+        });
+        removeFileBtn.addEventListener('click', clearPendingFile);
+
+        chatDropZone.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            dragOverlay.classList.remove('hidden');
+        });
+        chatDropZone.addEventListener('dragleave', (e) => {
+            if (!chatDropZone.contains(e.relatedTarget)) {
+                dragOverlay.classList.add('hidden');
+            }
+        });
+        chatDropZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            dragOverlay.classList.add('hidden');
+            const file = e.dataTransfer?.files?.[0];
+            if (file) handleFileSelect(file);
+        });
+
+        messageInput.addEventListener('paste', (e) => {
+            const items = e.clipboardData?.items;
+            if (!items) return;
+            for (const item of items) {
+                if (item.kind === 'file') {
+                    const file = item.getAsFile();
+                    if (file) handleFileSelect(file);
+                    break;
+                }
+            }
+        });
+
+        // 入力欄自動リサイズ＆入力中通知＆@メンション候補
+        messageInput.addEventListener('input', () => {
+            messageInput.style.height = 'auto';
+            messageInput.style.height = Math.min(messageInput.scrollHeight, 128) + 'px';
+
+            const now = Date.now();
+            if (messageInput.value.trim().length > 0) {
+                if (now - lastTypingSentAt > 2000) {
+                    lastTypingSentAt = now;
+                    sendTypingSignal(true);
+                }
+                clearTimeout(typingStopTimer);
+                typingStopTimer = setTimeout(() => sendTypingSignal(false), 3000);
+            } else {
+                sendTypingSignal(false);
+            }
+
+            // @メンション判定
+            const cursor = messageInput.selectionStart || 0;
+            const beforeCursor = messageInput.value.slice(0, cursor);
+            const match = beforeCursor.match(/(?:^|\s)@([^\s@]*)$/);
+            if (match) {
+                const kw = match[1].toLowerCase();
+                const candidates = Array.from(onlineMembers.values()).filter(
+                    (m) => m.uid !== userProfile.uid && (m.name || '').toLowerCase().includes(kw)
+                );
+                if (candidates.length > 0) {
+                    mentionList.innerHTML = '';
+                    candidates.forEach((m) => {
+                        const item = document.createElement('button');
+                        item.type = 'button';
+                        item.className =
+                            'w-full text-left px-3 py-2 text-xs hover:bg-indigo-50 dark:hover:bg-slate-700 flex items-center gap-2 transition';
+                        item.innerHTML = `
+                            <span class="w-5 h-5 rounded-full text-white font-bold text-[10px] flex items-center justify-center shrink-0" style="background-color: ${escapeHtml(m.color)}">${escapeHtml((m.name || 'ゲ').charAt(0))}</span>
+                            <span class="font-semibold text-slate-800 dark:text-slate-100">@${escapeHtml(m.name)}</span>
+                        `;
+                        item.addEventListener('click', () => {
+                            const replaced = beforeCursor.replace(/@([^\s@]*)$/, `@${m.name} `);
+                            messageInput.value = replaced + messageInput.value.slice(cursor);
+                            mentionPopup.classList.add('hidden');
+                            messageInput.focus();
+                        });
+                        mentionList.appendChild(item);
+                    });
+                    mentionPopup.classList.remove('hidden');
+                    return;
+                }
+            }
+            mentionPopup.classList.add('hidden');
+        });
+
+        messageInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+                e.preventDefault();
+                chatForm.requestSubmit();
+            }
+        });
+
+        chatForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const text = messageInput.value;
+            const fileToSend = pendingFile;
+            if (!text.trim() && !fileToSend) return;
+
+            messageInput.value = '';
+            messageInput.style.height = 'auto';
+            mentionPopup.classList.add('hidden');
+            pendingFile = null;
+            fileInput.value = '';
+            filePreviewBar.classList.add('hidden');
+
+            await sendMessage(text, fileToSend, null);
+        });
+
+        // 投票モーダルイベント
+        openPollBtn.addEventListener('click', openPollModal);
+        closePollBtn.addEventListener('click', closePollModal);
+        cancelPollBtn.addEventListener('click', closePollModal);
+        addPollOptionBtn.addEventListener('click', () => addPollOptionInput());
+        pollOptionsContainer.addEventListener('click', (e) => {
+            const rm = e.target.closest('.js-remove-poll-opt');
+            if (rm) rm.parentElement.remove();
+        });
+        pollForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const question = pollQuestionInput.value.trim();
+            const optionInputs = Array.from(pollOptionsContainer.querySelectorAll('input'));
+            const options = optionInputs
+                .map((inp) => inp.value.trim())
+                .filter((v) => v.length > 0)
+                .map((text) => ({ text, voters: [] }));
+
+            if (!question) {
+                showToast('質問を入力してください', 'error');
+                return;
+            }
+            if (options.length < 2) {
+                showToast('選択肢を2つ以上入力してください', 'error');
+                return;
+            }
+            closePollModal();
+            await sendMessage('', null, {
+                question,
+                multiple: pollMultipleCheckbox.checked,
+                options
+            });
+        });
+
+        // 画像モーダルイベント
+        closeImageModalBtn.addEventListener('click', () => {
+            imageModal.classList.add('hidden');
+            imageModal.classList.remove('flex');
+        });
+        imageModal.addEventListener('click', (e) => {
+            if (e.target === imageModal) {
+                imageModal.classList.add('hidden');
+                imageModal.classList.remove('flex');
+            }
+        });
+
+        // 絵文字ピッカーイベント
+        closeEmojiPickerBtn.addEventListener('click', closeEmojiPicker);
+        emojiPickerModal.addEventListener('click', (e) => {
+            if (e.target === emojiPickerModal) closeEmojiPicker();
+        });
+        customEmojiForm.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const val = customEmojiInput.value.trim();
+            if (!val || !emojiPickerTargetMsgId) return;
+            const firstGrapheme = Array.from(val)[0];
+            if (firstGrapheme) {
+                toggleReaction(emojiPickerTargetMsgId, firstGrapheme);
+            }
+            closeEmojiPicker();
+        });
+
+        // お絵描きメモイベント
+        openDrawBtn.addEventListener('click', openDrawModal);
+        closeDrawBtn.addEventListener('click', closeDrawModal);
+        drawUndoBtn.addEventListener('click', () => {
+            if (drawHistory.length > 0 && drawCtx) {
+                const prev = drawHistory.pop();
+                drawCtx.putImageData(prev, 0, 0);
+            }
+        });
+        drawClearBtn.addEventListener('click', () => clearDrawCanvas(true));
+        sendDrawBtn.addEventListener('click', sendDrawingImage);
+
+        document.querySelectorAll('.js-draw-size-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                currentDrawSize = Number(btn.getAttribute('data-size')) || 3;
+                document.querySelectorAll('.js-draw-size-btn').forEach((b) => {
+                    b.className =
+                        'js-draw-size-btn px-2 py-1 rounded-lg text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700';
+                });
+                btn.className = 'js-draw-size-btn px-2 py-1 rounded-lg text-[11px] font-bold bg-indigo-600 text-white';
+            });
+        });
+
+        const startStroke = (e) => {
+            if (!drawCtx) return;
+            e.preventDefault();
+            saveDrawSnapshot();
+            isDrawing = true;
+            const { x, y } = getCanvasCoords(e);
+            drawCtx.strokeStyle = currentDrawColor;
+            drawCtx.lineWidth = currentDrawSize;
+            drawCtx.beginPath();
+            drawCtx.moveTo(x, y);
+            drawCtx.lineTo(x + 0.1, y + 0.1);
+            drawCtx.stroke();
+        };
+        const moveStroke = (e) => {
+            if (!isDrawing || !drawCtx) return;
+            e.preventDefault();
+            const { x, y } = getCanvasCoords(e);
+            drawCtx.lineTo(x, y);
+            drawCtx.stroke();
+        };
+        const endStroke = () => {
+            isDrawing = false;
+        };
+        drawCanvas.addEventListener('mousedown', startStroke);
+        drawCanvas.addEventListener('mousemove', moveStroke);
+        window.addEventListener('mouseup', endStroke);
+        drawCanvas.addEventListener('touchstart', startStroke, { passive: false });
+        drawCanvas.addEventListener('touchmove', moveStroke, { passive: false });
+        drawCanvas.addEventListener('touchend', endStroke);
+
+        // ボイス録音イベント
+        openVoiceBtn.addEventListener('click', openVoiceModal);
+        closeVoiceBtn.addEventListener('click', closeVoiceModal);
+        cancelVoiceBtn.addEventListener('click', closeVoiceModal);
+        voiceRecordBtn.addEventListener('click', startVoiceRecording);
+        voiceStopBtn.addEventListener('click', stopVoiceRecording);
+        sendVoiceBtn.addEventListener('click', sendVoiceMessage);
+
+        // 招待QRコード＆コピーイベント
+        headerInviteQrBtn.addEventListener('click', openInviteQrModal);
+        sidebarInviteQrBtn.addEventListener('click', () => {
+            closeMobileSidebar();
+            openInviteQrModal();
+        });
+        closeInviteQrBtn.addEventListener('click', closeInviteQrModal);
+        inviteQrModal.addEventListener('click', (e) => {
+            if (e.target === inviteQrModal) closeInviteQrModal();
+        });
+        copyPassphraseBtn.addEventListener('click', () => {
+            const pass = getCurrentSecretPassphrase();
+            if (pass) copyTextSafe(pass, `合言葉「${pass}」をコピーしました`);
+        });
+        copyInviteMsgBtn.addEventListener('click', () => {
+            const pass = getCurrentSecretPassphrase();
+            if (pass) {
+                copyTextSafe(
+                    `SyncChatの合言葉ルーム「${pass}」で話そう！サイドバーの「合言葉ルーム」に「${pass}」を入力して入室してね！`,
+                    '招待メッセージをコピーしました'
+                );
+            }
+        });
+
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) {
+                markCurrentRoomMessagesAsRead();
+            }
+        });
+
+        window.addEventListener('beforeunload', () => {
+            broadcastPresence('PRESENCE_LEAVE');
+            cleanupP2P();
+        });
+
+        // アプリ起動（URLパラメータ ?room=合言葉 がある場合は自動入室）
+        initChatSystem().then(() => {
+            try {
+                const params = new URLSearchParams(window.location.search);
+                const autoRoomPass = params.get('room');
+                if (autoRoomPass && autoRoomPass.trim()) {
+                    const cleanPass = autoRoomPass.trim().slice(0, 30);
+                    const roomId = `secret-${cleanPass}`;
+                    if (!visitedSecretRooms.includes(roomId)) {
+                        visitedSecretRooms.push(roomId);
+                    }
+                    switchRoom(roomId, `合言葉: ${cleanPass}`, '同じ合言葉を知っているメンバー専用のルームです');
+                }
+            } catch (e) {}
+        });
+    </script>
+</body>
+</html>
